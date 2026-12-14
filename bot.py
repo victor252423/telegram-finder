@@ -98,7 +98,7 @@ BLOCK_KEYWORDS = [
     "низкие цены и выгодные условия", "быстрый запуск рекламы",
     "защита от банов", "безопасное продвижение",
 
-    # Intimate-services ad markers (previous screenshots)
+    # Intimate-services ad markers
     "vip-квартира", "vip квартира", "пространство комфорта",
     "расслабляющий массаж", "мини-бар", "без предоплаты",
     "оплата после оказания", "выезд по городу", "выезд от 2 часов",
@@ -111,7 +111,7 @@ BLOCK_KEYWORDS = [
     "уютная атмосфера", "некоторые вечера стоит провести",
     "сменить обстановку", "уделить время себе",
 
-    # New screenshots: Aura Agency / vacancies / Miron Bit
+    # Aura Agency / vacancies / Miron Bit / LOLA
     "aura agency", "аура агентство",
     "расширяем команду", "приглашаем новых девушек",
     "приглашает девушек на работу", "хочешь попробовать новый формат",
@@ -139,6 +139,13 @@ BLOCK_KEYWORDS = [
     "дополнительные услуги", "мбр", "овр", "куни", "ас —", "дуэт тоже возможен",
     "пиши в личку", "пиши в личку, обсудим", "мы сейчас в городе и принимаем",
     "вакансия", "подработка",
+    "внимание! работа", "открыт набор", "приглашаем девушек",
+    "выплаты каждый день", "помощь с жильем", "помощь с жильём",
+    "поддержка с переездом", "личное сопровождение",
+    "конфиденциальный формат", "гибкий график",
+    "иностранной аудиторией", "собственная база",
+    "регулярные новые обращения", "рассматриваем девушек от 18 лет",
+    "обязанности, условия и порядок выплат", "lola", "ло́ла",
 
     # Trade / buy-sell
     "проверенный магазин",
@@ -151,7 +158,6 @@ BLOCK_KEYWORDS = [
     "внимание! набор", "открыт набор",
 ]
 
-# Homoglyphs only for obfuscated blacklist matching (NOT for whitelist)
 HOMOGLYPHS = str.maketrans({
     "a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х",
     "y": "у", "k": "к", "m": "м", "t": "т", "b": "в", "h": "н",
@@ -160,7 +166,6 @@ HOMOGLYPHS = str.maketrans({
 
 
 def norm_plain(s: str) -> str:
-    """Normalize for whitelist: lowercase, ё->е, strip invisible, collapse spaces. No homoglyph translation."""
     s = (s or "").lower().replace("ё", "е")
     s = re.sub(r"[\u200b-\u200f\u202a-\u202e]", "", s)
     s = re.sub(r"\s+", " ", s)
@@ -168,13 +173,21 @@ def norm_plain(s: str) -> str:
 
 
 def norm_obf(s: str) -> str:
-    """Aggressive normalization for blacklist/regex: also translates Latin homoglyphs to Cyrillic."""
     s = norm_plain(s)
     return s.translate(HOMOGLYPHS)
 
 
 NORM_KW = [norm_plain(k) for k in KEYWORDS]
 NORM_BLOCK = [norm_obf(k) for k in BLOCK_KEYWORDS]
+
+# Short bare tokens in whitelist that must match as whole words, not substrings
+SHORT_TOKENS = {"бс", "bs", "мега", "mega", "омг", "omg", "кракен", "kraken", "кракн", "krakn"}
+
+
+def _whole_word_in(token: str, text: str) -> bool:
+    # word boundaries for cyrillic/latin
+    return re.search(rf"(?<![\wа-яё]){re.escape(token)}(?![\wа-яё])", text, re.I) is not None
+
 
 RE_BLOCK = [
     re.compile(r"жми\s+на\s+ссылку", re.I),
@@ -212,7 +225,6 @@ RE_BLOCK = [
     re.compile(r"уютная\s+атмосфера", re.I),
     re.compile(r"сменить\s+обстановк", re.I),
     re.compile(r"уделить\s+время\s+себе", re.I),
-    # New screenshots
     re.compile(r"aura\s+agency", re.I),
     re.compile(r"расширяем\s+команду", re.I),
     re.compile(r"приглашаем\s+новых\s+девушек", re.I),
@@ -238,9 +250,21 @@ RE_BLOCK = [
     re.compile(r"дуэт\s+тоже\s+возможен", re.I),
     re.compile(r"пиши\s+в\s+личку", re.I),
     re.compile(r"вакансия", re.I),
+    re.compile(r"внимание!\s*работа", re.I),
+    re.compile(r"открыт\s+набор", re.I),
+    re.compile(r"приглашаем\s+девушек", re.I),
+    re.compile(r"выплаты\s+каждый\s+день", re.I),
+    re.compile(r"помощь\s+с\s+жиль[её]м", re.I),
+    re.compile(r"поддержка\s+с\s+переездом", re.I),
+    re.compile(r"личное\s+сопровождение", re.I),
+    re.compile(r"конфиденциальный\s+формат", re.I),
+    re.compile(r"гибкий\s+график", re.I),
+    re.compile(r"иностранной\s+аудиторией", re.I),
+    re.compile(r"собственная\s+база", re.I),
+    re.compile(r"регулярные\s+новые\s+обращения", re.I),
+    re.compile(r"обязанности,\s*условия\s+и\s+порядок\s+выплат", re.I),
 ]
 
-# Domains / channels that must not get through unless the message has a whitelist keyword
 BLOCK_DOMAINS = ("piteraq", "vplska", "vpiska")
 
 
@@ -251,15 +275,24 @@ def matches(text: str, chat_title: str = "") -> bool:
     if not t_plain:
         return False
 
-    # 1) Whitelist hit — highest priority: if user asks for kraken/bs/mega/omg, let it through
-    if any(k in t_plain for k in NORM_KW):
-        return True
-
-    # 2) Blacklist / spam guards
+    # 1) BLACKLIST / SPAM GUARDS FIRST — if anything spammy, drop immediately
     if any(b in t_obf for b in NORM_BLOCK):
         return False
     if any(r.search(t_obf) for r in RE_BLOCK):
         return False
+
+    # 2) WHITELIST — require explicit request for our stores
+    #    For short tokens (бс, bs, мега, mega, омг, omg) match as whole words only,
+    #    otherwise "обсуждать" would match "бс".
+    for k in NORM_KW:
+        if k in SHORT_TOKENS:
+            if _whole_word_in(k, t_plain):
+                return True
+        else:
+            if k in t_plain:
+                return True
+
+    # 3) Known vpiska/sex channels — never forward unless whitelist hit above
     if any(d in t_obf for d in BLOCK_DOMAINS):
         return False
 
