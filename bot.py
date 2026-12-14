@@ -80,6 +80,7 @@ BLOCK_KEYWORDS = [
     "вписки", "вписка", "вписки встречи", "секс вписки", "секс чат", "секс чат 18+",
     "спб москва секс", "москва спб чатик", "чатик вписки", "чат 18+",
     "москва спб чатик вписки", "спб чатик вписки", "москва чатик вписки",
+    "секс вписки встречи чат", "вписки встречи чат",
 
     # Profile link bait
     "жми на ссылку в шапке", "жми на ссылку в профиле", "жми на ссылку в профиль",
@@ -97,6 +98,48 @@ BLOCK_KEYWORDS = [
     "низкие цены и выгодные условия", "быстрый запуск рекламы",
     "защита от банов", "безопасное продвижение",
 
+    # Intimate-services ad markers (previous screenshots)
+    "vip-квартира", "vip квартира", "пространство комфорта",
+    "расслабляющий массаж", "мини-бар", "без предоплаты",
+    "оплата после оказания", "выезд по городу", "выезд от 2 часов",
+    "принимаем вдвоём", "принимаем вдвоем", "две сестры",
+    "близняшки", "сексуальная девочка", "горловой", "минетик",
+    "gfe", "прайс", "стоимость — от", "запись и подробности",
+    "запись и информация", "работаем круглосуточно", "круглосуточно",
+    "персональное обслуживание", "приватная обстановка",
+    "индивидуальный подход", "внимательное отношение",
+    "уютная атмосфера", "некоторые вечера стоит провести",
+    "сменить обстановку", "уделить время себе",
+
+    # New screenshots: Aura Agency / vacancies / Miron Bit
+    "aura agency", "аура агентство",
+    "расширяем команду", "приглашаем новых девушек",
+    "приглашает девушек на работу", "хочешь попробовать новый формат",
+    "полная конфиденциальность", "защита личных данных",
+    "топовые апартаменты", "красивые апартаменты",
+    "высокий уровень организации", "персональный менеджер",
+    "прозрачные условия", "честное обсуждение всех деталей",
+    "уважение и добровольность", "без давления и принуждения",
+    "рассматриваем девушек", "с опытом и без опыта",
+    "с портфолио и без портфолио", "есть вопросы? мы на связи",
+    "нужны сотрудники", "помогу распространить вакансию",
+    "привлечь кандидатов", "помогу рассказать о вашей вакансии",
+    "приведу клиентов", "приведу клиентов в ваш бизнес",
+    "рассылка! рассылка", "у вас есть продукт",
+    "подготовим сообщение о вашем продукте",
+    "развиваете канал или сообщество",
+    "подготовим площадку", "miron bit", "мирон продвижение",
+    "вакансия доступна как для мужчин", "еженедельная оплата труда",
+    "оплата труда составляет от 80 000", "предлагаем обсудить условия сотрудничества",
+    "близняшки 19 лет", "мы здесь ненадолго", "не откладывай",
+    "внимание! близняшки", "две сестры-близняшки", "отдых с одной",
+    "можем провести время втроём", "можем провести время втроем",
+    "возможен выезд по всему", "выезд возможен от двух часов",
+    "в стоимость входит", "классика", "минет с защитой",
+    "дополнительные услуги", "мбр", "овр", "куни", "ас —", "дуэт тоже возможен",
+    "пиши в личку", "пиши в личку, обсудим", "мы сейчас в городе и принимаем",
+    "вакансия", "подработка",
+
     # Trade / buy-sell
     "проверенный магазин",
     "ищу магазин", "ищу шоп", "нужен магазин", "ссылка магазин",
@@ -108,19 +151,31 @@ BLOCK_KEYWORDS = [
     "внимание! набор", "открыт набор",
 ]
 
+# Homoglyphs only for obfuscated blacklist matching (NOT for whitelist)
+HOMOGLYPHS = str.maketrans({
+    "a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х",
+    "y": "у", "k": "к", "m": "м", "t": "т", "b": "в", "h": "н",
+    "r": "г", "u": "и", "n": "п",
+})
 
-def norm(s: str) -> str:
+
+def norm_plain(s: str) -> str:
+    """Normalize for whitelist: lowercase, ё->е, strip invisible, collapse spaces. No homoglyph translation."""
     s = (s or "").lower().replace("ё", "е")
     s = re.sub(r"[\u200b-\u200f\u202a-\u202e]", "", s)
-    # normalize whitespace: collapse any spaces/newlines/nbsp into single space
     s = re.sub(r"\s+", " ", s)
     return s
 
 
-NORM_KW = [norm(k) for k in KEYWORDS]
-NORM_BLOCK = [norm(k) for k in BLOCK_KEYWORDS]
+def norm_obf(s: str) -> str:
+    """Aggressive normalization for blacklist/regex: also translates Latin homoglyphs to Cyrillic."""
+    s = norm_plain(s)
+    return s.translate(HOMOGLYPHS)
 
-# Regex guards for recurring spam patterns (robust to emoji/line breaks)
+
+NORM_KW = [norm_plain(k) for k in KEYWORDS]
+NORM_BLOCK = [norm_obf(k) for k in BLOCK_KEYWORDS]
+
 RE_BLOCK = [
     re.compile(r"жми\s+на\s+ссылку", re.I),
     re.compile(r"реклам[ауы]?\s+в\s+telegram", re.I),
@@ -134,23 +189,81 @@ RE_BLOCK = [
     re.compile(r"секс\s+вписки", re.I),
     re.compile(r"чатик\s+вписки", re.I),
     re.compile(r"секс\s+чат\s+18\+", re.I),
+    re.compile(r"vip[- ]квартира", re.I),
+    re.compile(r"пространство\s+комфорта", re.I),
+    re.compile(r"расслабляющий\s+массаж", re.I),
+    re.compile(r"мини-?бар", re.I),
+    re.compile(r"без\s+предоплат", re.I),
+    re.compile(r"оплата\s+после\s+оказания", re.I),
+    re.compile(r"выезд\s+(по\s+городу|от\s+\d+\s+час)", re.I),
+    re.compile(r"принимаем\s+вдво[её]м", re.I),
+    re.compile(r"две\s+сестр", re.I),
+    re.compile(r"близняшк", re.I),
+    re.compile(r"сексуальн[а-я]*\s+девочк", re.I),
+    re.compile(r"минетик|горловой", re.I),
+    re.compile(r"\bgfe\b", re.I),
+    re.compile(r"час\s*[—\-–]\s*\d[\d\s]*₽", re.I),
+    re.compile(r"стоимость\s*[—\-–]\s*от\s*\d", re.I),
+    re.compile(r"запись\s+и\s+(подробности|информация)", re.I),
+    re.compile(r"работаем\s+круглосуточно", re.I),
+    re.compile(r"персональное\s+обслуживание", re.I),
+    re.compile(r"приватная\s+обстановка", re.I),
+    re.compile(r"индивидуальный\s+подход", re.I),
+    re.compile(r"уютная\s+атмосфера", re.I),
+    re.compile(r"сменить\s+обстановк", re.I),
+    re.compile(r"уделить\s+время\s+себе", re.I),
+    # New screenshots
+    re.compile(r"aura\s+agency", re.I),
+    re.compile(r"расширяем\s+команду", re.I),
+    re.compile(r"приглашаем\s+новых\s+девушек", re.I),
+    re.compile(r"приглашает\s+девушек\s+на\s+работу", re.I),
+    re.compile(r"топовые\s+апартаменты", re.I),
+    re.compile(r"высокий\s+уровень\s+организации", re.I),
+    re.compile(r"прозрачные\s+условия", re.I),
+    re.compile(r"уважение\s+и\s+добровольность", re.I),
+    re.compile(r"рассматриваем\s+девушек", re.I),
+    re.compile(r"есть\s+вопросы\?\s+мы\s+на\s+связи", re.I),
+    re.compile(r"нужны\s+сотрудники", re.I),
+    re.compile(r"приведу\s+клиентов", re.I),
+    re.compile(r"рассылка!\s*рассылка", re.I),
+    re.compile(r"miron\s+bit|мирон\s+продвижение", re.I),
+    re.compile(r"еженедельная\s+оплата\s+труда", re.I),
+    re.compile(r"вакансия\s+доступна", re.I),
+    re.compile(r"близняшки\s+19\s+лет", re.I),
+    re.compile(r"мы\s+здесь\s+ненадолго", re.I),
+    re.compile(r"две\s+сестры-близняшки", re.I),
+    re.compile(r"отдых\s+с\s+одной", re.I),
+    re.compile(r"в\s+стоимость\s+входит", re.I),
+    re.compile(r"дополнительные\s+услуги", re.I),
+    re.compile(r"дуэт\s+тоже\s+возможен", re.I),
+    re.compile(r"пиши\s+в\s+личку", re.I),
+    re.compile(r"вакансия", re.I),
 ]
 
+# Domains / channels that must not get through unless the message has a whitelist keyword
+BLOCK_DOMAINS = ("piteraq", "vplska", "vpiska")
 
-def matches(text: str) -> bool:
-    t = norm(text)
-    if not t:
+
+def matches(text: str, chat_title: str = "") -> bool:
+    combined = f"{chat_title}\n{text or ''}"
+    t_plain = norm_plain(combined)
+    t_obf = norm_obf(combined)
+    if not t_plain:
         return False
-    # hard drop on blacklist phrase (normalized, whitespace-collapsed)
-    if any(b in t for b in NORM_BLOCK):
+
+    # 1) Whitelist hit — highest priority: if user asks for kraken/bs/mega/omg, let it through
+    if any(k in t_plain for k in NORM_KW):
+        return True
+
+    # 2) Blacklist / spam guards
+    if any(b in t_obf for b in NORM_BLOCK):
         return False
-    # hard drop on regex spam patterns
-    if any(r.search(t) for r in RE_BLOCK):
+    if any(r.search(t_obf) for r in RE_BLOCK):
         return False
-    # hard drop on known vpiska channels/domains
-    if "piteraq" in t or "vplska" in t:
+    if any(d in t_obf for d in BLOCK_DOMAINS):
         return False
-    return any(k in t for k in NORM_KW)
+
+    return False
 
 
 def parse_target(raw: str):
@@ -202,7 +315,13 @@ async def listen(client, target):
     async def handler(event):
         if not event.is_group or event.chat_id == target_id:
             return
-        if matches(event.raw_text):
+        chat_title = ""
+        try:
+            chat = await event.get_chat()
+            chat_title = utils.get_display_name(chat) or ""
+        except Exception:
+            pass
+        if matches(event.raw_text or "", chat_title):
             await deliver(client, target, event.message)
 
     print("Listening. Whitelist size:", len(KEYWORDS), "Blacklist size:", len(BLOCK_KEYWORDS))
@@ -225,7 +344,7 @@ async def poll(client, target, dialogs):
             continue
         new = [m async for m in client.iter_messages(d.entity, min_id=state[key], limit=300)]
         for m in reversed(new):
-            if not m.out and matches(m.raw_text):
+            if not m.out and matches(m.raw_text or "", d.name or ""):
                 await deliver(client, target, m)
                 await asyncio.sleep(1)
         if new:
