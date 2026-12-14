@@ -1,17 +1,21 @@
 import asyncio
+import json
 import os
 import re
 import sys
 
 from telethon import TelegramClient, events, utils
-from telethon.errors import FloodWaitError
+from telethon.errors import ChatForwardsRestrictedError, FloodWaitError
 from telethon.sessions import StringSession
+from telethon.tl.types import Channel
 
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
 SESSION = os.environ["SESSION_STRING"]
 TARGET_RAW = os.getenv("TARGET", "me").strip()
+STATE_FILE = os.getenv("STATE_FILE", "state.json")
 
+# Whitelist: Kraken, BS/Blacksprut, Mega, OMG — separate stores, links, mirrors, onion.
 KEYWORDS = [
     # Kraken
     "кракен", "kraken", "кракн", "krakn", "kraken link", "kraken darknet",
@@ -60,6 +64,7 @@ KEYWORDS = [
     "onion ссылка", "даркнет ссылка", "darknet link", "тор браузер ссылка",
 ]
 
+# Blacklist: phrases from screenshots + general spam markers.
 BLOCK_KEYWORDS = [
     # Sex work / intimate services
     "индивидуалк", "индивидуалка", "эскорт", "escort", "интим услуг", "интим-услуг",
@@ -153,14 +158,14 @@ BLOCK_KEYWORDS = [
     "внимание! набор", "открыт набор",
 ]
 
-SHORT_TOKENS = {"бс", "bs", "мега", "mega", "омг", "omg", "кракен", "kraken", "кракн", "krakn"}
-BLOCK_DOMAINS = ("piteraq", "vplska", "vpiska")
-
 HOMOGLYPHS = str.maketrans({
     "a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х",
     "y": "у", "k": "к", "m": "м", "t": "т", "b": "в", "h": "н",
     "r": "г", "u": "и", "n": "п",
 })
+
+SHORT_TOKENS = {"бс", "bs", "мега", "mega", "омг", "omg", "кракен", "kraken", "кракн", "krakn"}
+BLOCK_DOMAINS = ("piteraq", "vplska", "vpiska")
 
 
 def norm_plain(s: str) -> str:
@@ -177,6 +182,82 @@ def norm_obf(s: str) -> str:
 NORM_KW = [norm_plain(k) for k in KEYWORDS]
 NORM_BLOCK = [norm_obf(k) for k in BLOCK_KEYWORDS]
 
+RE_BLOCK = [
+    re.compile(r"жми\s+на\s+ссылку", re.I),
+    re.compile(r"реклам[ауы]?\s+в\s+telegram", re.I),
+    re.compile(r"рассылк[ауи]\s+telegram", re.I),
+    re.compile(r"база\s+проверенных\s+каналов", re.I),
+    re.compile(r"защита\s+от\s+банов", re.I),
+    re.compile(r"безопасное\s+продвижение", re.I),
+    re.compile(r"стоимость\s+рекламы", re.I),
+    re.compile(r"быстрый\s+запуск\s+рекламы", re.I),
+    re.compile(r"низкие\s+цены\s+и\s+выгодные\s+условия", re.I),
+    re.compile(r"секс\s+вписки", re.I),
+    re.compile(r"чатик\s+вписки", re.I),
+    re.compile(r"секс\s+чат\s+18\+", re.I),
+    re.compile(r"vip[- ]квартира", re.I),
+    re.compile(r"пространство\s+комфорта", re.I),
+    re.compile(r"расслабляющий\s+массаж", re.I),
+    re.compile(r"мини-?бар", re.I),
+    re.compile(r"без\s+предоплат", re.I),
+    re.compile(r"оплата\s+после\s+оказания", re.I),
+    re.compile(r"выезд\s+(по\s+городу|от\s+\d+\s+час)", re.I),
+    re.compile(r"принимаем\s+вдво[её]м", re.I),
+    re.compile(r"две\s+сестр", re.I),
+    re.compile(r"близняшк", re.I),
+    re.compile(r"сексуальн[а-я]*\s+девочк", re.I),
+    re.compile(r"минетик|горловой", re.I),
+    re.compile(r"\bgfe\b", re.I),
+    re.compile(r"час\s*[—\-–]\s*\d[\d\s]*₽", re.I),
+    re.compile(r"стоимость\s*[—\-–]\s*от\s*\d", re.I),
+    re.compile(r"запись\s+и\s+(подробности|информация)", re.I),
+    re.compile(r"работаем\s+круглосуточно", re.I),
+    re.compile(r"персональное\s+обслуживание", re.I),
+    re.compile(r"приватная\s+обстановка", re.I),
+    re.compile(r"индивидуальный\s+подход", re.I),
+    re.compile(r"уютная\s+атмосфера", re.I),
+    re.compile(r"сменить\s+обстановк", re.I),
+    re.compile(r"уделить\s+время\s+себе", re.I),
+    re.compile(r"aura\s+agency", re.I),
+    re.compile(r"расширяем\s+команду", re.I),
+    re.compile(r"приглашаем\s+новых\s+девушек", re.I),
+    re.compile(r"приглашает\s+девушек\s+на\s+работу", re.I),
+    re.compile(r"топовые\s+апартаменты", re.I),
+    re.compile(r"высокий\s+уровень\s+организации", re.I),
+    re.compile(r"прозрачные\s+условия", re.I),
+    re.compile(r"уважение\s+и\s+добровольность", re.I),
+    re.compile(r"рассматриваем\s+девушек", re.I),
+    re.compile(r"есть\s+вопросы\?\s+мы\s+на\s+связи", re.I),
+    re.compile(r"нужны\s+сотрудники", re.I),
+    re.compile(r"приведу\s+клиентов", re.I),
+    re.compile(r"рассылка!\s*рассылка", re.I),
+    re.compile(r"miron\s+bit|мирон\s+продвижение", re.I),
+    re.compile(r"еженедельная\s+оплата\s+труда", re.I),
+    re.compile(r"вакансия\s+доступна", re.I),
+    re.compile(r"близняшки\s+19\s+лет", re.I),
+    re.compile(r"мы\s+здесь\s+ненадолго", re.I),
+    re.compile(r"две\s+сестры-близняшки", re.I),
+    re.compile(r"отдых\s+с\s+одной", re.I),
+    re.compile(r"в\s+стоимость\s+входит", re.I),
+    re.compile(r"дополнительные\s+услуги", re.I),
+    re.compile(r"дуэт\s+тоже\s+возможен", re.I),
+    re.compile(r"пиши\s+в\s+личку", re.I),
+    re.compile(r"вакансия", re.I),
+    re.compile(r"внимание!\s*работа", re.I),
+    re.compile(r"открыт\s+набор", re.I),
+    re.compile(r"приглашаем\s+девушек", re.I),
+    re.compile(r"выплаты\s+каждый\s+день", re.I),
+    re.compile(r"помощь\s+с\s+жиль[её]м", re.I),
+    re.compile(r"поддержка\s+с\s+переездом", re.I),
+    re.compile(r"личное\s+сопровождение", re.I),
+    re.compile(r"конфиденциальный\s+формат", re.I),
+    re.compile(r"гибкий\s+график", re.I),
+    re.compile(r"иностранной\s+аудиторией", re.I),
+    re.compile(r"собственная\s+база", re.I),
+    re.compile(r"регулярные\s+новые\s+обращения", re.I),
+    re.compile(r"обязанности,\s*условия\s+и\s+порядок\s+выплат", re.I),
+]
+
 
 def _whole_word_in(token: str, text: str) -> bool:
     return re.search(rf"(?<![\wа-яё]){re.escape(token)}(?![\wа-яё])", text, re.I) is not None
@@ -189,11 +270,13 @@ def matches(text: str, chat_title: str = "") -> bool:
     if not t_plain:
         return False
 
-    # 1) BLACKLIST first
+    # 1) Blacklist first
     if any(b in t_obf for b in NORM_BLOCK):
         return False
+    if any(r.search(t_obf) for r in RE_BLOCK):
+        return False
 
-    # 2) WHITELIST
+    # 2) Whitelist
     for k in NORM_KW:
         if k in SHORT_TOKENS:
             if _whole_word_in(k, t_plain):
@@ -202,63 +285,132 @@ def matches(text: str, chat_title: str = "") -> bool:
             if k in t_plain:
                 return True
 
-    # 3) Known vpiska/sex channels — drop unless whitelist matched above
+    # 3) Known vpiska/sex channels — drop unless whitelist hit above
     if any(d in t_obf for d in BLOCK_DOMAINS):
         return False
 
     return False
 
 
+def parse_target(raw: str):
+    return int(raw) if raw.lstrip("-").isdigit() else raw
+
+
+async def resolve_target(client, raw: str):
+    """Resolve TARGET robustly even with empty Telethon cache (GitHub Actions)."""
+    if raw == "me":
+        return await client.get_me()
+    # Try direct first (works for @username, t.me/..., numeric id if cached)
+    try:
+        return await client.get_entity(parse_target(raw))
+    except ValueError:
+        pass
+    # Warm up dialogs cache (works for numeric IDs and titles)
+    await client.get_dialogs()
+    if raw.startswith("@") or raw.startswith("https://t.me/") or raw.startswith("t.me/"):
+        try:
+            return await client.get_entity(parse_target(raw))
+        except ValueError:
+            pass
+    # Search by title among dialogs
+    for d in await client.get_dialogs():
+        if (d.name or "").strip() == raw:
+            return d.entity
+    # Last attempt
+    return await client.get_entity(parse_target(raw))
+
+
+def msg_link(chat, msg_id: int) -> str:
+    username = getattr(chat, "username", None)
+    if username:
+        return f"https://t.me/{username}/{msg_id}"
+    if isinstance(chat, Channel):
+        return f"https://t.me/c/{chat.id}/{msg_id}"
+    return ""
+
+
+async def deliver(client, target, msg):
+    for attempt in range(2):
+        try:
+            try:
+                await client.forward_messages(target, msg)
+            except ChatForwardsRestrictedError:
+                chat = await msg.get_chat()
+                sender = await msg.get_sender()
+                who = utils.get_display_name(sender) if sender else "?"
+                title = utils.get_display_name(chat)
+                text = f"📌 {title} — {who}\n\n{msg.text}\n\n{msg_link(chat, msg.id)}"
+                await client.send_message(target, text.strip())
+            return
+        except FloodWaitError as e:
+            await asyncio.sleep(e.seconds + 1)
+        except Exception as e:
+            print("deliver error:", repr(e))
+            return
+
+
+async def listen(client, target):
+    target_id = utils.get_peer_id(target)
+
+    @client.on(events.NewMessage(incoming=True))
+    async def handler(event):
+        if not event.is_group or event.chat_id == target_id:
+            return
+        chat_title = ""
+        try:
+            chat = await event.get_chat()
+            chat_title = utils.get_display_name(chat) or ""
+        except Exception:
+            pass
+        if matches(event.raw_text or "", chat_title):
+            await deliver(client, target, event.message)
+
+    print("Listening. Whitelist size:", len(KEYWORDS), "Blacklist size:", len(BLOCK_KEYWORDS))
+    await client.run_until_disconnected()
+
+
+async def poll(client, target, dialogs):
+    target_id = utils.get_peer_id(target)
+    state = {}
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, encoding="utf-8") as f:
+                state = json.load(f)
+        except Exception:
+            state = {}
+
+    for d in dialogs:
+        if not d.is_group or d.id == target_id:
+            continue
+        key = str(d.id)
+        if key not in state:
+            state[key] = d.message.id if d.message else 0
+            continue
+        new = [m async for m in client.iter_messages(d.entity, min_id=state[key], limit=300)]
+        for m in reversed(new):
+            if not m.out and matches(m.raw_text or "", d.name or ""):
+                await deliver(client, target, m)
+                await asyncio.sleep(1)
+        if new:
+            state[key] = max(m.id for m in new)
+
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+
+
 async def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
     await client.connect()
     if not await client.is_user_authorized():
-        raise RuntimeError("SESSION_STRING недействительна")
-
+        sys.exit("SESSION_STRING is invalid — recreate it")
     try:
-        target = await client.get_entity(TARGET_RAW)
-        target_id = utils.get_peer_id(target)
-
-        print("Получатель:", utils.get_display_name(target))
-        print("Мониторинг запущен")
-
-        @client.on(events.NewMessage(incoming=True))
-        async def handler(event):
-            if not event.is_group:
-                return
-            if event.chat_id == target_id:
-                return
-
-            text = event.raw_text or ""
-            chat_title = ""
-            try:
-                chat = await event.get_chat()
-                chat_title = utils.get_display_name(chat) or ""
-            except Exception:
-                pass
-
-            if not matches(text, chat_title):
-                return
-
-            message = (
-                f"📩 Новое совпадение\n"
-                f"Источник: {chat_title}\n\n"
-                f"{text}"
-            )
-
-            try:
-                await client.send_message(target, message)
-                print("Сообщение отправлено:", chat_title)
-            except FloodWaitError as e:
-                await asyncio.sleep(e.seconds + 1)
-                try:
-                    await client.send_message(target, message)
-                except Exception as e2:
-                    print("Ошибка после FloodWait:", repr(e2))
-            except Exception as e:
-                print("Ошибка отправки:", repr(e))
-
-        await client.run_until_disconnected()
+        target = await resolve_target(client, TARGET_RAW)
+        if mode == "poll":
+            dialogs = await client.get_dialogs()
+            await poll(client, target, dialogs)
+        else:
+            await listen(client, target)
     finally:
         await client.disconnect()
 
