@@ -1,22 +1,7 @@
-import asyncio
-import json
-import os
-import random
-import re
-import sys
-import time
+import asyncio, json, os, random, re, sys, time
 from datetime import datetime, timedelta, timezone
-
 from telethon import TelegramClient, events, utils
-from telethon.errors import (
-    AuthKeyUnregisteredError,
-    ChatForwardsRestrictedError,
-    FloodWaitError,
-    PeerFloodError,
-    SessionRevokedError,
-    SlowModeWaitError,
-    UserDeactivatedError,
-)
+from telethon.errors import ChatForwardsRestrictedError, FloodWaitError, PeerFloodError, SlowModeWaitError
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel
 
@@ -26,24 +11,19 @@ SESSION = os.environ["SESSION_STRING"]
 TARGET_RAW = os.getenv("TARGET", "me").strip()
 STATE_FILE = os.getenv("STATE_FILE", "state.json")
 
-MAX_MESSAGE_LEN = 110
-MIN_MESSAGE_LEN = 2
-
-MAX_DIALOGS_PER_RUN = 105
-TIME_BUDGET_SEC = 420
-MAX_NEW_PER_CHAT = 100
-NEW_CHAT_HISTORY_HOURS = 24
+MAX_LEN, MIN_LEN = 110, 2
+MAX_DIALOGS = 105
+TIME_BUDGET = 420
+MAX_NEW = 100
+NEW_CHAT_HOURS = 24
 NEW_CHAT_LIMIT = 20
-PER_CHAT_HARD_CAP = 2000
-
-API_DELAY_MIN = 1.5
-API_DELAY_MAX = 3.5
-FLOOD_EXTRA_SLEEP = 5
-FLOOD_MAX_RETRIES = 5
+HARD_CAP = 2000
+API_DELAY = (1.5, 3.5)
+FLOOD_EXTRA = 5
+FLOOD_RETRIES = 5
 PEERFLOOD_SLEEP = 120
 DELIVER_SLEEP = 1.0
-
-LOG_PREVIEW_LEN = 60
+LOG_PREVIEW = 60
 
 KEYWORDS = [
     "кракен", "kraken", "кракн", "krakn", "kraken link", "kraken darknet",
@@ -174,167 +154,95 @@ BLOCK_KEYWORDS = [
     "внимание! набор",
 ]
 
-BLOCK_CHANNEL_TITLES = [
-    "хронос", "дайджест", "новости", "lastmod", "blog", "блог",
-    "rutor", "bazaar", "arbitrage", "арбитраж", "обзор",
-]
+BLOCK_TITLES = ["хронос", "дайджест", "новости", "lastmod", "blog", "блог",
+                "rutor", "bazaar", "arbitrage", "арбитраж", "обзор"]
 
-PRIORITY_TITLE_TOKENS = [
-    "москва", "новгород", "томск", "спб", "питер", "казань", "екатеринбург",
-    "новосибирск", "краснодар", "ростов", "самара", "уфа", "челябинск",
-    "воронеж", "пермь", "волгоград", "красноярск", "тюмень", "сочи",
-    "саратов", "тольятти", "ижевск", "барнаул", "ульяновск", "иркутск",
-    "хабаровск", "ярославль", "владивосток", "махачкала",
-    "секс", "вписка", "вписки", "vpiska", "vpiski", "чат", "chat",
-    "spb", "msk",
-]
+PRIORITY = ["москва", "новгород", "томск", "спб", "питер", "казань", "екатеринбург",
+            "новосибирск", "краснодар", "ростов", "самара", "уфа", "челябинск",
+            "воронеж", "пермь", "волгоград", "красноярск", "тюмень", "сочи",
+            "саратов", "тольятти", "ижевск", "барнаул", "ульяновск", "иркутск",
+            "хабаровск", "ярославль", "владивосток", "махачкала",
+            "секс", "вписка", "вписки", "vpiska", "vpiski", "чат", "chat", "spb", "msk"]
 
-HOMOGLYPHS = str.maketrans({
-    "a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х",
-    "y": "у", "k": "к", "m": "м", "t": "т", "b": "в", "h": "н",
-    "r": "г", "u": "и", "n": "п",
-})
+HOMO = str.maketrans({"a":"а","e":"е","o":"о","p":"р","c":"с","x":"х","y":"у",
+                      "k":"к","m":"м","t":"т","b":"в","h":"н","r":"г","u":"и","n":"п"})
 
-SHORT_TOKENS = {"бс", "bs", "мега", "mega", "омг", "omg", "кракен", "kraken", "кракн", "krakn"}
-BLOCK_DOMAINS = ("piteraq", "vplska", "vpiska")
+SHORT = {"бс","bs","мега","mega","омг","omg","кракен","kraken","кракн","krakn"}
+BLOCK_DOMAINS = ("piteraq","vplska","vpiska")
 
-
-def norm_plain(s: str) -> str:
-    s = (s or "").lower().replace("ё", "е")
+def norm_plain(s):
+    s = (s or "").lower().replace("ё","е")
     s = re.sub(r"[\u200b-\u200f\u202a-\u202e]", "", s)
-    s = re.sub(r"\s+", " ", s)
-    return s
+    return re.sub(r"\s+", " ", s)
 
+def norm_obf(s):
+    return norm_plain(s).translate(HOMO)
 
-def norm_obf(s: str) -> str:
-    return norm_plain(s).translate(HOMOGLYPHS)
+NKW = [norm_plain(k) for k in KEYWORDS]
+NBLOCK = [norm_obf(k) for k in BLOCK_KEYWORDS]
+NBLOCK_T = [norm_plain(k) for k in BLOCK_TITLES]
+NPRIO = [norm_plain(k) for k in PRIORITY]
 
+RE_BLOCK = [re.compile(p, re.I) for p in [
+    r"жми\s+на\s+ссылку", r"реклам[ауы]?\s+в\s+telegram", r"рассылк[ауи]\s+telegram",
+    r"база\s+проверенных\s+каналов", r"защита\s+от\s+банов", r"безопасное\s+продвижение",
+    r"стоимость\s+рекламы", r"быстрый\s+запуск\s+рекламы",
+    r"низкие\s+цены\s+и\s+выгодные\s+условия", r"секс\s+вписки", r"чатик\s+вписки",
+    r"секс\s+чат\s+18\+", r"vip[- ]квартира", r"пространство\s+комфорта",
+    r"расслабляющий\s+массаж", r"мини-?бар", r"без\s+предоплат",
+    r"оплата\s+после\s+оказания", r"выезд\s+(по\s+городу|от\s+\d+\s+час)",
+    r"принимаем\s+вдво[её]м", r"две\s+сестр", r"близняшк",
+    r"сексуальн[а-я]*\s+девочк", r"минетик|горловой", r"\bgfe\b",
+    r"час\s*[—\-–]\s*\d[\d\s]*₽", r"стоимость\s*[—\-–]\s*от\s*\d",
+    r"запись\s+и\s+(подробности|информация)", r"работаем\s+круглосуточно",
+    r"персональное\s+обслуживание", r"приватная\s+обстановка",
+    r"индивидуальный\s+подход", r"уютная\s+атмосфера", r"сменить\s+обстановк",
+    r"уделить\s+время\s+себе", r"aura\s+agency", r"расширяем\s+команду",
+    r"приглашаем\s+новых\s+девушек", r"приглашает\s+девушек\s+на\s+работу",
+    r"топовые\s+апартаменты", r"высокий\s+уровень\s+организации",
+    r"прозрачные\s+условия", r"уважение\s+и\s+добровольность",
+    r"рассматриваем\s+девушек", r"есть\s+вопросы\?\s+мы\s+на\s+связи",
+    r"нужны\s+сотрудники", r"приведу\s+клиентов", r"рассылка!\s*рассылка",
+    r"miron\s+bit|мирон\s+продвижение", r"еженедельная\s+оплата\s+труда",
+    r"вакансия\s+доступна", r"близняшки\s+19\s+лет", r"мы\s+здесь\s+ненадолго",
+    r"две\s+сестры-близняшки", r"отдых\s+с\s+одной", r"в\s+стоимость\s+входит",
+    r"дополнительные\s+услуги", r"дуэт\s+тоже\s+возможен", r"пиши\s+в\s+личку",
+    r"вакансия", r"внимание!\s*работа", r"открыт\s+набор", r"приглашаем\s+девушек",
+    r"выплаты\s+каждый\s+день", r"помощь\s+с\s+жиль[её]м",
+    r"поддержка\s+с\s+переездом", r"личное\s+сопровождение",
+    r"конфиденциальный\s+формат", r"гибкий\s+график",
+    r"иностранной\s+аудиторией", r"собственная\s+база",
+    r"регулярные\s+новые\s+обращения", r"обязанности,\s*условия\s+и\s+порядок\s+выплат",
+    r"дайджест\s+новостей", r"#RuTOR|#Bazaar|#BlackSprut",
+    r"за\s+\d+\s*час\w*\s+работы",
+]]
 
-NORM_KW = [norm_plain(k) for k in KEYWORDS]
-NORM_BLOCK = [norm_obf(k) for k in BLOCK_KEYWORDS]
-NORM_BLOCK_TITLES = [norm_plain(k) for k in BLOCK_CHANNEL_TITLES]
-NORM_PRIORITY = [norm_plain(k) for k in PRIORITY_TITLE_TOKENS]
-
-RE_BLOCK = [
-    re.compile(r"жми\s+на\s+ссылку", re.I),
-    re.compile(r"реклам[ауы]?\s+в\s+telegram", re.I),
-    re.compile(r"рассылк[ауи]\s+telegram", re.I),
-    re.compile(r"база\s+проверенных\s+каналов", re.I),
-    re.compile(r"защита\s+от\s+банов", re.I),
-    re.compile(r"безопасное\s+продвижение", re.I),
-    re.compile(r"стоимость\s+рекламы", re.I),
-    re.compile(r"быстрый\s+запуск\s+рекламы", re.I),
-    re.compile(r"низкие\s+цены\s+и\s+выгодные\s+условия", re.I),
-    re.compile(r"секс\s+вписки", re.I),
-    re.compile(r"чатик\s+вписки", re.I),
-    re.compile(r"секс\s+чат\s+18\+", re.I),
-    re.compile(r"vip[- ]квартира", re.I),
-    re.compile(r"пространство\s+комфорта", re.I),
-    re.compile(r"расслабляющий\s+массаж", re.I),
-    re.compile(r"мини-?бар", re.I),
-    re.compile(r"без\s+предоплат", re.I),
-    re.compile(r"оплата\s+после\s+оказания", re.I),
-    re.compile(r"выезд\s+(по\s+городу|от\s+\d+\s+час)", re.I),
-    re.compile(r"принимаем\s+вдво[её]м", re.I),
-    re.compile(r"две\s+сестр", re.I),
-    re.compile(r"близняшк", re.I),
-    re.compile(r"сексуальн[а-я]*\s+девочк", re.I),
-    re.compile(r"минетик|горловой", re.I),
-    re.compile(r"\bgfe\b", re.I),
-    re.compile(r"час\s*[—\-–]\s*\d[\d\s]*₽", re.I),
-    re.compile(r"стоимость\s*[—\-–]\s*от\s*\d", re.I),
-    re.compile(r"запись\s+и\s+(подробности|информация)", re.I),
-    re.compile(r"работаем\s+круглосуточно", re.I),
-    re.compile(r"персональное\s+обслуживание", re.I),
-    re.compile(r"приватная\s+обстановка", re.I),
-    re.compile(r"индивидуальный\s+подход", re.I),
-    re.compile(r"уютная\s+атмосфера", re.I),
-    re.compile(r"сменить\s+обстановк", re.I),
-    re.compile(r"уделить\s+время\s+себе", re.I),
-    re.compile(r"aura\s+agency", re.I),
-    re.compile(r"расширяем\s+команду", re.I),
-    re.compile(r"приглашаем\s+новых\s+девушек", re.I),
-    re.compile(r"приглашает\s+девушек\s+на\s+работу", re.I),
-    re.compile(r"топовые\s+апартаменты", re.I),
-    re.compile(r"высокий\s+уровень\s+организации", re.I),
-    re.compile(r"прозрачные\s+условия", re.I),
-    re.compile(r"уважение\s+и\s+добровольность", re.I),
-    re.compile(r"рассматриваем\s+девушек", re.I),
-    re.compile(r"есть\s+вопросы\?\s+мы\s+на\s+связи", re.I),
-    re.compile(r"нужны\s+сотрудники", re.I),
-    re.compile(r"приведу\s+клиентов", re.I),
-    re.compile(r"рассылка!\s*рассылка", re.I),
-    re.compile(r"miron\s+bit|мирон\s+продвижение", re.I),
-    re.compile(r"еженедельная\s+оплата\s+труда", re.I),
-    re.compile(r"вакансия\s+доступна", re.I),
-    re.compile(r"близняшки\s+19\s+лет", re.I),
-    re.compile(r"мы\s+здесь\s+ненадолго", re.I),
-    re.compile(r"две\s+сестры-близняшки", re.I),
-    re.compile(r"отдых\s+с\s+одной", re.I),
-    re.compile(r"в\s+стоимость\s+входит", re.I),
-    re.compile(r"дополнительные\s+услуги", re.I),
-    re.compile(r"дуэт\s+тоже\s+возможен", re.I),
-    re.compile(r"пиши\s+в\s+личку", re.I),
-    re.compile(r"вакансия", re.I),
-    re.compile(r"внимание!\s*работа", re.I),
-    re.compile(r"открыт\s+набор", re.I),
-    re.compile(r"приглашаем\s+девушек", re.I),
-    re.compile(r"выплаты\s+каждый\s+день", re.I),
-    re.compile(r"помощь\s+с\s+жиль[её]м", re.I),
-    re.compile(r"поддержка\s+с\s+переездом", re.I),
-    re.compile(r"личное\s+сопровождение", re.I),
-    re.compile(r"конфиденциальный\s+формат", re.I),
-    re.compile(r"гибкий\s+график", re.I),
-    re.compile(r"иностранной\s+аудиторией", re.I),
-    re.compile(r"собственная\s+база", re.I),
-    re.compile(r"регулярные\s+новые\s+обращения", re.I),
-    re.compile(r"обязанности,\s*условия\s+и\s+порядок\s+выплат", re.I),
-    re.compile(r"дайджест\s+новостей", re.I),
-    re.compile(r"#RuTOR|#Bazaar|#BlackSprut", re.I),
-    re.compile(r"за\s+\d+\s*час\w*\s+работы", re.I),
-]
-
-
-def _whole_word_in(token: str, text: str) -> bool:
+def whole_word(token, text):
     return re.search(rf"(?<![\wа-яё]){re.escape(token)}(?![\wа-яё])", text, re.I) is not None
 
-
-def matches(text: str, chat_title: str = "") -> bool:
-    text_plain = norm_plain(text or "")
-    text_obf = norm_obf(text or "")
-    title_plain = norm_plain(chat_title or "")
-
-    if not text_plain:
+def matches(text, title=""):
+    tp = norm_plain(text or "")
+    to = norm_obf(text or "")
+    ti = norm_plain(title or "")
+    if not tp or len(tp) > MAX_LEN or len(tp) < MIN_LEN:
         return False
-    if len(text_plain) > MAX_MESSAGE_LEN:
+    if any(t in ti for t in NBLOCK_T):
         return False
-    if len(text_plain) < MIN_MESSAGE_LEN:
+    if any(b in to for b in NBLOCK):
         return False
-    if any(t in title_plain for t in NORM_BLOCK_TITLES):
+    if any(r.search(to) for r in RE_BLOCK):
         return False
-    if any(b in text_obf for b in NORM_BLOCK):
-        return False
-    if any(r.search(text_obf) for r in RE_BLOCK):
-        return False
-
-    for k in NORM_KW:
-        if k in SHORT_TOKENS:
-            if _whole_word_in(k, text_plain):
-                return True
-        else:
-            if k in text_plain:
-                return True
-
-    if any(d in text_obf for d in BLOCK_DOMAINS):
+    for k in NKW:
+        if (whole_word(k, tp) if k in SHORT else (k in tp)):
+            return True
+    if any(d in to for d in BLOCK_DOMAINS):
         return False
     return False
 
-
-def parse_target(raw: str):
+def parse_target(raw):
     return int(raw) if raw.lstrip("-").isdigit() else raw
 
-
-async def resolve_target(client, raw: str):
+async def resolve_target(client, raw):
     if raw == "me":
         return await client.get_me()
     try:
@@ -352,49 +260,39 @@ async def resolve_target(client, raw: str):
             return d.entity
     return await client.get_entity(parse_target(raw))
 
-
-def msg_link(chat, msg_id: int) -> str:
-    username = getattr(chat, "username", None)
-    if username:
-        return f"https://t.me/{username}/{msg_id}"
+def msg_link(chat, msg_id):
+    u = getattr(chat, "username", None)
+    if u:
+        return f"https://t.me/{u}/{msg_id}"
     if isinstance(chat, Channel):
         return f"https://t.me/c/{chat.id}/{msg_id}"
     return ""
 
-
 async def polite_delay():
-    await asyncio.sleep(random.uniform(API_DELAY_MIN, API_DELAY_MAX))
+    await asyncio.sleep(random.uniform(*API_DELAY))
 
+async def collect(client, entity, **kw):
+    return [m async for m in client.iter_messages(entity, **kw)]
 
-async def _collect_messages(client, entity, **kwargs):
-    return [m async for m in client.iter_messages(entity, **kwargs)]
-
-
-async def api_call(coro_func, *args, **kwargs):
-    for attempt in range(FLOOD_MAX_RETRIES):
+async def api_call(fn, *a, **kw):
+    for i in range(FLOOD_RETRIES):
         try:
-            return await coro_func(*args, **kwargs)
+            return await fn(*a, **kw)
         except (FloodWaitError, SlowModeWaitError) as e:
-            wait = getattr(e, "seconds", 30) + FLOOD_EXTRA_SLEEP
-            print(f"FloodWait/SlowMode {wait}s (attempt {attempt + 1}/{FLOOD_MAX_RETRIES})")
-            await asyncio.sleep(wait)
-            continue
+            w = getattr(e, "seconds", 30) + FLOOD_EXTRA
+            print(f"FloodWait {w}s ({i+1}/{FLOOD_RETRIES})")
+            await asyncio.sleep(w)
         except PeerFloodError:
-            print(f"PeerFloodError — sleeping {PEERFLOOD_SLEEP}s and aborting this chat")
+            print(f"PeerFloodError — sleep {PEERFLOOD_SLEEP}s")
             await asyncio.sleep(PEERFLOOD_SLEEP)
             return None
-        except (UserDeactivatedError, AuthKeyUnregisteredError, SessionRevokedError) as e:
-            print(f"FATAL session error: {repr(e)}")
-            raise
         except Exception as e:
             print(f"api_call error: {repr(e)}")
             return None
-    print("api_call: exhausted FloodWait retries")
     return None
 
-
 async def deliver(client, target, msg):
-    for attempt in range(3):
+    for _ in range(3):
         try:
             try:
                 await client.forward_messages(target, msg)
@@ -408,12 +306,11 @@ async def deliver(client, target, msg):
             await asyncio.sleep(DELIVER_SLEEP)
             return True
         except (FloodWaitError, SlowModeWaitError) as e:
-            wait = getattr(e, "seconds", 30) + FLOOD_EXTRA_SLEEP
-            print(f"deliver FloodWait {wait}s")
-            await asyncio.sleep(wait)
-            continue
+            w = getattr(e, "seconds", 30) + FLOOD_EXTRA
+            print(f"deliver FloodWait {w}s")
+            await asyncio.sleep(w)
         except PeerFloodError:
-            print(f"deliver PeerFloodError — sleeping {PEERFLOOD_SLEEP}s")
+            print(f"deliver PeerFloodError — sleep {PEERFLOOD_SLEEP}s")
             await asyncio.sleep(PEERFLOOD_SLEEP)
             return False
         except Exception as e:
@@ -421,55 +318,42 @@ async def deliver(client, target, msg):
             return False
     return False
 
-
 async def listen(client, target):
-    target_id = utils.get_peer_id(target)
-
+    tid = utils.get_peer_id(target)
     @client.on(events.NewMessage(incoming=True))
     async def handler(event):
-        if not event.is_group or event.chat_id == target_id:
+        if not event.is_group or event.chat_id == tid:
             return
-        chat_title = ""
+        title = ""
         try:
-            chat = await event.get_chat()
-            chat_title = utils.get_display_name(chat) or ""
+            title = utils.get_display_name(await event.get_chat()) or ""
         except Exception:
             pass
-        if matches(event.raw_text or "", chat_title):
+        if matches(event.raw_text or "", title):
             await deliver(client, target, event.message)
-
-    print("Listening. Whitelist size:", len(KEYWORDS), "Blacklist size:", len(BLOCK_KEYWORDS))
+    print("Listening. KW:", len(KEYWORDS), "BLOCK:", len(BLOCK_KEYWORDS))
     await client.run_until_disconnected()
 
+def is_priority(title_plain):
+    return bool(title_plain) and any(t in title_plain for t in NPRIO)
 
-def _is_priority(title_plain: str) -> bool:
-    if not title_plain:
-        return False
-    return any(tok in title_plain for tok in NORM_PRIORITY)
-    async def poll(client, target, dialogs):
-    target_id = utils.get_peer_id(target)
+async def poll(client, target, dialogs):
+    tid = utils.get_peer_id(target)
     state = {}
     if os.path.exists(STATE_FILE):
         try:
-            with open(STATE_FILE, encoding="utf-8") as f:
-                state = json.load(f)
+            state = json.load(open(STATE_FILE, encoding="utf-8"))
         except Exception:
             state = {}
 
-    eligible = [
-        d for d in dialogs
-        if (d.is_group or d.is_channel) and d.entity.id != target_id
-    ]
-    total_eligible = len(eligible)
-
-    priority = [d for d in eligible if _is_priority(norm_plain(d.name or ""))]
-    normal = [d for d in eligible if not _is_priority(norm_plain(d.name or ""))]
-    ordered = priority + normal
-
-    to_process = min(MAX_DIALOGS_PER_RUN, total_eligible)
-    print(f"DEBUG: total dialogs={len(dialogs)}, eligible={total_eligible}, "
-          f"priority={len(priority)}, will_process={to_process}, "
-          f"state keys={len(state)}, target_id={target_id}")
+    eligible = [d for d in dialogs if (d.is_group or d.is_channel) and d.entity.id != tid]
+    total = len(eligible)
+    prio = [d for d in eligible if is_priority(norm_plain(d.name or ""))]
+    rest = [d for d in eligible if not is_priority(norm_plain(d.name or ""))]
+    ordered = prio + rest
+    to_proc = min(MAX_DIALOGS, total)
+    print(f"DEBUG: total={len(dialogs)}, eligible={total}, priority={len(prio)}, "
+          f"will_process={to_proc}, state_keys={len(state)}, target_id={tid}")
 
     started = time.monotonic()
     processed = 0
@@ -477,35 +361,29 @@ def _is_priority(title_plain: str) -> bool:
 
     try:
         for d in ordered:
-            if processed >= MAX_DIALOGS_PER_RUN:
-                print(f"DEBUG: hit MAX_DIALOGS_PER_RUN, remaining={total_eligible - processed}")
+            if processed >= MAX_DIALOGS:
+                print(f"DEBUG: hit MAX_DIALOGS, remaining={total - processed}")
                 break
-            if time.monotonic() - started > TIME_BUDGET_SEC:
-                print(f"DEBUG: time budget exhausted after {processed} chats, "
-                      f"remaining={total_eligible - processed}")
+            if time.monotonic() - started > TIME_BUDGET:
+                print(f"DEBUG: time budget exhausted, processed={processed}, remaining={total - processed}")
                 break
 
-            ent_id = d.entity.id
-            key = str(ent_id)
-
+            key = str(d.entity.id)
             try:
                 if key not in state:
-                    since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HISTORY_HOURS)
+                    since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HOURS)
                     await polite_delay()
-                    new = await api_call(
-                        _collect_messages,
-                        client, d.entity, offset_date=since, limit=NEW_CHAT_LIMIT,
-                    )
+                    new = await api_call(collect, client, d.entity,
+                                         offset_date=since, limit=NEW_CHAT_LIMIT)
                     if new is None:
-                        print(f"DEBUG new chat {key}: api_call failed, skipping")
                         processed += 1
                         continue
                     if new:
-                        print(f"DEBUG new chat {key} ({d.name}): last24h={len(new)}")
+                        print(f"DEBUG new {key} ({d.name}): {len(new)}")
                     for m in reversed(new):
                         if not m.out and matches(m.raw_text or "", d.name or ""):
                             matches_total += 1
-                            print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW_LEN])}")
+                            print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
                             await deliver(client, target, m)
                     state[key] = max((m.id for m in new), default=0)
                     processed += 1
@@ -515,34 +393,27 @@ def _is_priority(title_plain: str) -> bool:
                 full = False
                 cursor = None
                 while True:
-                    if time.monotonic() - started > TIME_BUDGET_SEC:
-                        print(f"DEBUG {key}: time budget hit mid-chat, state NOT advanced")
-                        full = False
+                    if time.monotonic() - started > TIME_BUDGET:
+                        print(f"DEBUG {key}: time budget mid-chat, state NOT advanced")
                         break
                     await polite_delay()
-                    batch = await api_call(
-                        _collect_messages,
-                        client, d.entity, min_id=state[key], limit=MAX_NEW_PER_CHAT,
-                        offset_id=cursor,
-                    )
+                    batch = await api_call(collect, client, d.entity,
+                                           min_id=state[key], limit=MAX_NEW, offset_id=cursor)
                     if batch is None:
-                        print(f"DEBUG {key}: api_call failed mid-pagination, state NOT advanced")
-                        full = False
+                        print(f"DEBUG {key}: api_call failed, state NOT advanced")
                         break
                     if not batch:
                         full = True
                         break
                     collected.extend(batch)
-                    batch_min = min(m.id for m in batch)
-                    if batch_min <= state[key] + 1:
+                    bmin = min(m.id for m in batch)
+                    if bmin <= state[key] + 1:
                         full = True
                         break
-                    if len(collected) >= PER_CHAT_HARD_CAP:
-                        print(f"DEBUG {key}: hit PER_CHAT_HARD_CAP={PER_CHAT_HARD_CAP}, "
-                              f"state NOT advanced (continue next run)")
-                        full = False
+                    if len(collected) >= HARD_CAP:
+                        print(f"DEBUG {key}: hit HARD_CAP={HARD_CAP}, state NOT advanced")
                         break
-                    cursor = batch_min
+                    cursor = bmin
                     await asyncio.sleep(0.5)
 
                 if collected:
@@ -550,4 +421,36 @@ def _is_priority(title_plain: str) -> bool:
                     for m in collected:
                         if not m.out and matches(m.raw_text or "", d.name or ""):
                             matches_total += 1
-                            print(f"MATCH {key} ({d.name}): {
+                            print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
+                            await deliver(client, target, m)
+                    if full:
+                        state[key] = max(m.id for m in collected)
+                    else:
+                        print(f"DEBUG {key}: partial, state stays at {state[key]}")
+            except Exception as e:
+                print(f"DEBUG {key}: error {repr(e)}")
+            processed += 1
+    finally:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, "
+              f"matches={matches_total}, elapsed={time.monotonic() - started:.1f}s")
+
+async def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
+    client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
+    await client.connect()
+    if not await client.is_user_authorized():
+        sys.exit("SESSION_STRING invalid")
+    try:
+        target = await resolve_target(client, TARGET_RAW)
+        if mode == "poll":
+            dialogs = await client.get_dialogs()
+            await poll(client, target, dialogs)
+        else:
+            await listen(client, target)
+    finally:
+        await client.disconnect()
+
+if __name__ == "__main__":
+    asyncio.run(main())
