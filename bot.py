@@ -379,13 +379,21 @@ async def poll(client, target, dialogs):
         except Exception:
             state = {}
 
-    for d in dialogs:
+        for d in dialogs:
         if not d.is_group or d.id == target_id:
             continue
         key = str(d.id)
         if key not in state:
+            from datetime import datetime, timedelta, timezone
+            since = datetime.now(timezone.utc) - timedelta(hours=24)
+            new = [m async for m in client.iter_messages(d.entity, offset_date=since, limit=50)]
+            for m in reversed(new):
+                if not m.out and matches(m.raw_text or "", d.name or ""):
+                    await deliver(client, target, m)
+                    await asyncio.sleep(1)
             state[key] = d.message.id if d.message else 0
             continue
+            
         new = [m async for m in client.iter_messages(d.entity, min_id=state[key], limit=300)]
         for m in reversed(new):
             if not m.out and matches(m.raw_text or "", d.name or ""):
