@@ -484,7 +484,24 @@ async def poll(client, target, dialogs):
                 print(f"DEBUG {key}: error {repr(e)}")
             processed += 1
     finally:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f)
-        print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, "
-              f"matches={matches_total}, flood_skipped={flood_skipped}, "
+                      f"matches={matches_total}, flood_skipped={flood_skipped}, "
+              f"elapsed={time.monotonic() - started:.1f}s")
+
+async def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
+    client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
+    await client.connect()
+    if not await client.is_user_authorized():
+        sys.exit("SESSION_STRING invalid")
+    try:
+        target = await resolve_target(client, TARGET_RAW)
+        if mode == "poll":
+            dialogs = await client.get_dialogs()
+            await poll(client, target, dialogs)
+        else:
+            await listen(client, target)
+    finally:
+        await client.disconnect()
+
+if __name__ == "__main__":
+    asyncio.run(main())
