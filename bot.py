@@ -385,7 +385,8 @@ async def poll(client, target, dialogs):
                             matches_total += 1
                             print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
                             await deliver(client, target, m)
-                    state[key] = max((m.id for m in new), default=0)
+                    ids = [m.id for m in new if isinstance(m.id, int)]
+                    state[key] = max(ids) if ids else 0
                     processed += 1
                     continue
 
@@ -397,16 +398,22 @@ async def poll(client, target, dialogs):
                         print(f"DEBUG {key}: time budget mid-chat, state NOT advanced")
                         break
                     await polite_delay()
-                    batch = await api_call(collect, client, d.entity,
-                                           min_id=state[key], limit=MAX_NEW, offset_id=cursor)
+                    kw = dict(min_id=state[key], limit=MAX_NEW)
+                    if cursor is not None:
+                        kw["offset_id"] = cursor
+                    batch = await api_call(collect, client, d.entity, **kw)
                     if batch is None:
                         print(f"DEBUG {key}: api_call failed, state NOT advanced")
                         break
                     if not batch:
                         full = True
                         break
+                    ids = [m.id for m in batch if isinstance(m.id, int)]
+                    if not ids:
+                        full = True
+                        break
                     collected.extend(batch)
-                    bmin = min(m.id for m in batch)
+                    bmin = min(ids)
                     if bmin <= state[key] + 1:
                         full = True
                         break
@@ -417,14 +424,15 @@ async def poll(client, target, dialogs):
                     await asyncio.sleep(0.5)
 
                 if collected:
-                    collected.sort(key=lambda m: m.id)
+                    collected.sort(key=lambda m: m.id if isinstance(m.id, int) else 0)
                     for m in collected:
                         if not m.out and matches(m.raw_text or "", d.name or ""):
                             matches_total += 1
                             print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
                             await deliver(client, target, m)
                     if full:
-                        state[key] = max(m.id for m in collected)
+                        ids = [m.id for m in collected if isinstance(m.id, int)]
+                        state[key] = max(ids) if ids else state[key]
                     else:
                         print(f"DEBUG {key}: partial, state stays at {state[key]}")
             except Exception as e:
