@@ -13,14 +13,14 @@ STATE_FILE = os.getenv("STATE_FILE", "state.json")
 
 MAX_LEN, MIN_LEN = 110, 2
 MAX_DIALOGS = 105
-TIME_BUDGET = 420
-MAX_NEW = 100
+TIME_BUDGET = 660            # 11 минут на запуск (публичный репо — минуты бесплатны)
+MAX_NEW = 100                # размер одной пачки при пагинации
 NEW_CHAT_HOURS = 24
 NEW_CHAT_LIMIT = 20
-PER_CHAT_HARD_CAP = 1500      # ← лимит на один чат за запуск
-FLOOD_THRESHOLD = 1500        # ← чат считается флудным, если >= этого
-FLOOD_SKIP_CYCLES = 1         # ← сколько запусков пропускать флудный чат
-API_DELAY = (1.5, 3.5)
+PER_CHAT_HARD_CAP = 4000     # ← максимум 4000 сообщений на один чат
+FLOOD_THRESHOLD = 4000       # ← порог флуда
+FLOOD_SKIP_CYCLES = 0        # ← 0 = не пропускать флудные чаты вообще
+API_DELAY = (1.5, 3.5)       # пауза между запросами к API (анти-лимит)
 FLOOD_EXTRA = 5
 FLOOD_RETRIES = 5
 PEERFLOOD_SLEEP = 120
@@ -355,6 +355,8 @@ async def poll(client, target, dialogs):
         return int(v) if v else 0
 
     def is_flood_now(k):
+        if FLOOD_SKIP_CYCLES == 0:
+            return False
         v = state.get(k)
         if isinstance(v, dict):
             return v.get("flood_until", 0) > int(time.time())
@@ -459,8 +461,8 @@ async def poll(client, target, dialogs):
                         state[key] = {"id": max(ids_all), "flood_until": 0}
                     elif len(collected) >= FLOOD_THRESHOLD:
                         new_id = max(ids_all)
-                        state[key] = {"id": new_id, "flood_until": int(time.time()) + FLOOD_SKIP_CYCLES * 3600}
-                        print(f"DEBUG {key}: FLOOD chat, state moved to {new_id}, skip {FLOOD_SKIP_CYCLES}h")
+                        state[key] = {"id": new_id, "flood_until": 0}
+                        print(f"DEBUG {key}: hit cap {len(collected)}, state moved to {new_id}")
                     else:
                         state[key] = {"id": cur_id, "flood_until": 0}
                         print(f"DEBUG {key}: partial, state stays at {cur_id}")
@@ -473,20 +475,4 @@ async def poll(client, target, dialogs):
         print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, matches={matches_total}, flood_skipped={flood_skipped}, elapsed={time.monotonic() - started:.1f}s")
 
 async def main():
-    mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
-    client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
-    await client.connect()
-    if not await client.is_user_authorized():
-        sys.exit("SESSION_STRING invalid")
-    try:
-        target = await resolve_target(client, TARGET_RAW)
-        if mode == "poll":
-            dialogs = await client.get_dialogs()
-            await poll(client, target, dialogs)
-        else:
-            await listen(client, target)
-    finally:
-        await client.disconnect()
-
-if __name__ == "__main__":
-    asyncio.run(main())
+    mode = sys.argv[1
