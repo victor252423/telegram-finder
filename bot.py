@@ -29,7 +29,6 @@ STATE_FILE = os.getenv("STATE_FILE", "state.json")
 MAX_MESSAGE_LEN = 110
 MIN_MESSAGE_LEN = 2
 
-# ===== ЛИМИТЫ ЗАПУСКА =====
 MAX_DIALOGS_PER_RUN = 105
 TIME_BUDGET_SEC = 420
 MAX_NEW_PER_CHAT = 100
@@ -37,7 +36,6 @@ NEW_CHAT_HISTORY_HOURS = 24
 NEW_CHAT_LIMIT = 20
 PER_CHAT_HARD_CAP = 2000
 
-# ===== АНТИ-ЛИМИТ TELEGRAM =====
 API_DELAY_MIN = 1.5
 API_DELAY_MAX = 3.5
 FLOOD_EXTRA_SLEEP = 5
@@ -45,12 +43,9 @@ FLOOD_MAX_RETRIES = 5
 PEERFLOOD_SLEEP = 120
 DELIVER_SLEEP = 1.0
 
-# ===== ЛОГИ =====
-LOG_SKIPS = False
 LOG_PREVIEW_LEN = 60
 
 KEYWORDS = [
-    # Kraken
     "кракен", "kraken", "кракн", "krakn", "kraken link", "kraken darknet",
     "kraken onion", "kraken зеркало", "ссылка на кракен", "ссыль на кракен",
     "кракен ссылка", "кракен сайт", "кракен даркнет", "кракен зеркало",
@@ -60,8 +55,6 @@ KEYWORDS = [
     "скинь кракен", "дай кракен", "ссыль кракен", "кракен ссыль",
     "кракен сслыка", "кракен сылка", "дайте ссылку на кракен",
     "скиньте ссылку на кракен", "поделитесь ссылкой кракен",
-
-    # BS / Blacksprut
     "бс", "bs", "блекспрут", "блек спрут", "blacksprut", "blacksprut link",
     "blacksprut darknet", "blacksprut onion", "blacksprut зеркало",
     "бс ссылка", "ссылка на бс", "ссыль на бс", "бс даркнет",
@@ -72,8 +65,6 @@ KEYWORDS = [
     "дайте ссылку на бс", "скиньте ссылку на бс", "поделитесь ссылкой бс",
     "ссылка на блекспрут", "ссыль на блекспрут", "блекспрут зеркало",
     "рабочая ссылка блекспрут", "как зайти на блекспрут",
-
-    # Mega
     "мега", "mega", "мега ссылка", "ссылка на мегу", "ссыль на мегу", "мега даркнет",
     "мега онион", "mega onion", "mega darknet", "mega link", "mega зеркало",
     "мега зеркало", "рабочая ссылка мега", "актуальная ссылка мега",
@@ -81,8 +72,6 @@ KEYWORDS = [
     "у кого есть ссылка на мегу", "у кого ссылка на мегу",
     "скинь мегу", "дай мегу", "ссыль мега", "мега ссыль",
     "дайте ссылку на мегу", "скиньте ссылку на мегу", "поделитесь ссылкой мега",
-
-    # OMG
     "омг", "omg", "omg omg", "омг ссылка", "ссылка на омг", "ссыль на омг",
     "омг даркнет", "омг онион", "omg onion", "omg darknet", "omg link",
     "omg зеркало", "омг зеркало", "рабочая ссылка омг", "актуальная ссылка омг",
@@ -90,15 +79,13 @@ KEYWORDS = [
     "у кого есть ссылка на омг", "у кого ссылка на омг",
     "скинь омг", "дай омг", "ссыль омг", "омг ссыль",
     "дайте ссылку на омг", "скиньте ссылку на омг", "поделитесь ссылкой омг",
-
-    # Generic
     "дайте ссылку на", "скиньте ссылку на", "поделитесь ссылкой на",
     "ищу ссылку на", "нужна ссылка на", "ссылку на онион", "ссылка на онион",
     "onion ссылка", "даркнет ссылка", "darknet link", "тор браузер ссылка",
 ]
 
 BLOCK_KEYWORDS = [
-    "зарплат", "зарплата", "400.000", "400к", "500к", "300к", "час работы",
+    "зарплат", "400.000", "400к", "500к", "300к", "час работы",
     "прикоснись к золоту", "midas", "bdsm", "без залога",
     "быстро переведут в онлайн", "переведут в онлайн", "работай без",
     "устроиться", "устраивайся", "доплата дополнительно от площадки",
@@ -152,8 +139,7 @@ BLOCK_KEYWORDS = [
     "ссылка в шапке профиля", "ссылку в профиле", "ссылку в шапке",
     "я знаю что ты хочешь увидеть", "самое интересное оставила",
     "много интересного", "там много интересного", "жми на ссылку",
-    "aura agency", "аура агентство",
-    "расширяем команду", "приглашаем новых девушек",
+    "aura agency", "аура агентство", "расширяем команду", "приглашаем новых девушек",
     "приглашает девушек на работу", "хочешь попробовать новый формат",
     "полная конфиденциальность", "защита личных данных",
     "топовые апартаменты", "красивые апартаменты",
@@ -167,8 +153,8 @@ BLOCK_KEYWORDS = [
     "приведу клиентов", "приведу клиентов в ваш бизнес",
     "рассылка! рассылка", "у вас есть продукт",
     "подготовим сообщение о вашем продукте",
-    "развиваете канал или сообщество",
-    "подготовим площадку", "miron bit", "мирон продвижение",
+    "развиваете канал или сообщество", "подготовим площадку",
+    "miron bit", "мирон продвижение",
     "вакансия доступна как для мужчин", "еженедельная оплата труда",
     "оплата труда составляет от 80 000", "предлагаем обсудить условия сотрудничества",
     "близняшки 19 лет", "мы здесь ненадолго", "не откладывай",
@@ -320,15 +306,12 @@ def matches(text: str, chat_title: str = "") -> bool:
 
     if not text_plain:
         return False
-
     if len(text_plain) > MAX_MESSAGE_LEN:
         return False
     if len(text_plain) < MIN_MESSAGE_LEN:
         return False
-
     if any(t in title_plain for t in NORM_BLOCK_TITLES):
         return False
-
     if any(b in text_obf for b in NORM_BLOCK):
         return False
     if any(r.search(text_obf) for r in RE_BLOCK):
@@ -344,7 +327,6 @@ def matches(text: str, chat_title: str = "") -> bool:
 
     if any(d in text_obf for d in BLOCK_DOMAINS):
         return False
-
     return False
 
 
@@ -379,8 +361,6 @@ def msg_link(chat, msg_id: int) -> str:
         return f"https://t.me/c/{chat.id}/{msg_id}"
     return ""
 
-
-# ===== АНТИ-ЛИМИТ ХЕЛПЕРЫ =====
 
 async def polite_delay():
     await asyncio.sleep(random.uniform(API_DELAY_MIN, API_DELAY_MAX))
@@ -562,3 +542,11 @@ async def poll(client, target, dialogs):
                     if len(collected) >= PER_CHAT_HARD_CAP:
                         print(f"DEBUG {key}: hit PER_CHAT_HARD_CAP={PER_CHAT_HARD_CAP}, "
                               f"state NOT advanced (continue next run)")
+                        full = False
+                        break
+                    cursor = batch_min
+                    await asyncio.sleep(0.5)
+
+                if collected:
+                    collected.sort(key=lambda m: m.id)
+                    for m in collected:
