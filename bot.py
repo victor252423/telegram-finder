@@ -348,8 +348,6 @@ async def poll(client, target, dialogs):
         except Exception:
             state = {}
 
-    # FIX: state[key] может быть dict {"id":..., "flood_until":...} или int (старый формат)
-    # Приводим к единому виду для обратной совместимости.
     def get_id(k):
         v = state.get(k)
         if isinstance(v, dict):
@@ -365,17 +363,15 @@ async def poll(client, target, dialogs):
     eligible = [d for d in dialogs if (d.is_group or d.is_channel) and d.entity.id != tid]
     total = len(eligible)
 
-    # Сортируем: приоритетные без флуда → обычные без флуда → приоритетные флудные → обычные флудные
     def sort_key(d):
         k = str(d.entity.id)
         p = 0 if is_priority(norm_plain(d.name or "")) else 1
         f = 1 if is_flood_now(k) else 0
-        return (f, p)  # сначала не-флудные, потом флудные; внутри — приоритет
+        return (f, p)
 
     ordered = sorted(eligible, key=sort_key)
     to_proc = min(MAX_DIALOGS, total)
-    print(f"DEBUG: total={len(dialogs)}, eligible={total}, "
-          f"will_process={to_proc}, state_keys={len(state)}, target_id={tid}")
+    print(f"DEBUG: total={len(dialogs)}, eligible={total}, will_process={to_proc}, state_keys={len(state)}, target_id={tid}")
 
     started = time.monotonic()
     processed = 0
@@ -392,8 +388,6 @@ async def poll(client, target, dialogs):
                 break
 
             key = str(d.entity.id)
-
-            # FIX: флудные чаты пропускаем, пока не истечёт flood_until
             if is_flood_now(key):
                 flood_skipped += 1
                 continue
@@ -403,8 +397,7 @@ async def poll(client, target, dialogs):
                 if cur_id == 0:
                     since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HOURS)
                     await polite_delay()
-                    new = await api_call(collect, client, d.entity,
-                                         offset_date=since, limit=NEW_CHAT_LIMIT)
+                    new = await api_call(collect, client, d.entity, offset_date=since, limit=NEW_CHAT_LIMIT)
                     if new is None:
                         processed += 1
                         continue
@@ -416,8 +409,7 @@ async def poll(client, target, dialogs):
                             print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
                             await deliver(client, target, m)
                     ids = [m.id for m in new if isinstance(m.id, int)]
-                    new_id = max(ids) if ids else 0
-                    state[key] = {"id": new_id, "flood_until": 0}
+                    state[key] = {"id": max(ids) if ids else 0, "flood_until": 0}
                     processed += 1
                     continue
 
@@ -464,28 +456,21 @@ async def poll(client, target, dialogs):
 
                     ids_all = [m.id for m in collected if isinstance(m.id, int)]
                     if full:
-                        new_id = max(ids_all)
-                        state[key] = {"id": new_id, "flood_until": 0}
+                        state[key] = {"id": max(ids_all), "flood_until": 0}
                     elif len(collected) >= FLOOD_THRESHOLD:
-                        # FIX: чат флудный. Сдвигаем state на самую свежую часть,
-                        # чтобы не застрять навсегда, и помечаем флудным.
                         new_id = max(ids_all)
-                        state[key] = {
-                            "id": new_id,
-                            "flood_until": int(time.time()) + FLOOD_SKIP_CYCLES * 3600,
-                        }
-                        print(f"DEBUG {key}: FLOOD chat (>= {FLOOD_THRESHOLD} msgs), "
-                              f"state moved to {new_id}, skipped for {FLOOD_SKIP_CYCLES}h")
+                        state[key] = {"id": new_id, "flood_until": int(time.time()) + FLOOD_SKIP_CYCLES * 3600}
+                        print(f"DEBUG {key}: FLOOD chat, state moved to {new_id}, skip {FLOOD_SKIP_CYCLES}h")
                     else:
-                        # partial из-за времени/ошибки, но не флуд — state не двигаем
                         state[key] = {"id": cur_id, "flood_until": 0}
                         print(f"DEBUG {key}: partial, state stays at {cur_id}")
             except Exception as e:
                 print(f"DEBUG {key}: error {repr(e)}")
             processed += 1
     finally:
-                      f"matches={matches_total}, flood_skipped={flood_skipped}, "
-              f"elapsed={time.monotonic() - started:.1f}s")
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, matches={matches_total}, flood_skipped={flood_skipped}, elapsed={time.monotonic() - started:.1f}s")
 
 async def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
