@@ -17,7 +17,9 @@ TIME_BUDGET = 420
 MAX_NEW = 100
 NEW_CHAT_HOURS = 24
 NEW_CHAT_LIMIT = 20
-HARD_CAP = 2000
+PER_CHAT_HARD_CAP = 1500      # ← лимит на один чат за запуск
+FLOOD_THRESHOLD = 1500        # ← чат считается флудным, если >= этого
+FLOOD_SKIP_CYCLES = 1         # ← сколько запусков пропускать флудный чат
 API_DELAY = (1.5, 3.5)
 FLOOD_EXTRA = 5
 FLOOD_RETRIES = 5
@@ -346,18 +348,39 @@ async def poll(client, target, dialogs):
         except Exception:
             state = {}
 
+    # FIX: state[key] может быть dict {"id":..., "flood_until":...} или int (старый формат)
+    # Приводим к единому виду для обратной совместимости.
+    def get_id(k):
+        v = state.get(k)
+        if isinstance(v, dict):
+            return v.get("id", 0)
+        return int(v) if v else 0
+
+    def is_flood_now(k):
+        v = state.get(k)
+        if isinstance(v, dict):
+            return v.get("flood_until", 0) > int(time.time())
+        return False
+
     eligible = [d for d in dialogs if (d.is_group or d.is_channel) and d.entity.id != tid]
     total = len(eligible)
-    prio = [d for d in eligible if is_priority(norm_plain(d.name or ""))]
-    rest = [d for d in eligible if not is_priority(norm_plain(d.name or ""))]
-    ordered = prio + rest
+
+    # Сортируем: приоритетные без флуда → обычные без флуда → приоритетные флудные → обычные флудные
+    def sort_key(d):
+        k = str(d.entity.id)
+        p = 0 if is_priority(norm_plain(d.name or "")) else 1
+        f = 1 if is_flood_now(k) else 0
+        return (f, p)  # сначала не-флудные, потом флудные; внутри — приоритет
+
+    ordered = sorted(eligible, key=sort_key)
     to_proc = min(MAX_DIALOGS, total)
-    print(f"DEBUG: total={len(dialogs)}, eligible={total}, priority={len(prio)}, "
+    print(f"DEBUG: total={len(dialogs)}, eligible={total}, "
           f"will_process={to_proc}, state_keys={len(state)}, target_id={tid}")
 
     started = time.monotonic()
     processed = 0
     matches_total = 0
+    flood_skipped = 0
 
     try:
         for d in ordered:
@@ -369,8 +392,15 @@ async def poll(client, target, dialogs):
                 break
 
             key = str(d.entity.id)
+
+            # FIX: флудные чаты пропускаем, пока не истечёт flood_until
+            if is_flood_now(key):
+                flood_skipped += 1
+                continue
+
+            cur_id = get_id(key)
             try:
-                if key not in state:
+                if cur_id == 0:
                     since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HOURS)
                     await polite_delay()
                     new = await api_call(collect, client, d.entity,
@@ -386,7 +416,8 @@ async def poll(client, target, dialogs):
                             print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
                             await deliver(client, target, m)
                     ids = [m.id for m in new if isinstance(m.id, int)]
-                    state[key] = max(ids) if ids else 0
+                    new_id = max(ids) if ids else 0
+                    state[key] = {"id": new_id, "flood_until": 0}
                     processed += 1
                     continue
 
@@ -398,7 +429,7 @@ async def poll(client, target, dialogs):
                         print(f"DEBUG {key}: time budget mid-chat, state NOT advanced")
                         break
                     await polite_delay()
-                    kw = dict(min_id=state[key], limit=MAX_NEW)
+                    kw = dict(min_id=cur_id, limit=MAX_NEW)
                     if cursor is not None:
                         kw["offset_id"] = cursor
                     batch = await api_call(collect, client, d.entity, **kw)
@@ -414,11 +445,11 @@ async def poll(client, target, dialogs):
                         break
                     collected.extend(batch)
                     bmin = min(ids)
-                    if bmin <= state[key] + 1:
+                    if bmin <= cur_id + 1:
                         full = True
                         break
-                    if len(collected) >= HARD_CAP:
-                        print(f"DEBUG {key}: hit HARD_CAP={HARD_CAP}, state NOT advanced")
+                    if len(collected) >= PER_CHAT_HARD_CAP:
+                        print(f"DEBUG {key}: hit HARD_CAP={PER_CHAT_HARD_CAP}")
                         break
                     cursor = bmin
                     await asyncio.sleep(0.5)
@@ -430,11 +461,25 @@ async def poll(client, target, dialogs):
                             matches_total += 1
                             print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
                             await deliver(client, target, m)
+
+                    ids_all = [m.id for m in collected if isinstance(m.id, int)]
                     if full:
-                        ids = [m.id for m in collected if isinstance(m.id, int)]
-                        state[key] = max(ids) if ids else state[key]
+                        new_id = max(ids_all)
+                        state[key] = {"id": new_id, "flood_until": 0}
+                    elif len(collected) >= FLOOD_THRESHOLD:
+                        # FIX: чат флудный. Сдвигаем state на самую свежую часть,
+                        # чтобы не застрять навсегда, и помечаем флудным.
+                        new_id = max(ids_all)
+                        state[key] = {
+                            "id": new_id,
+                            "flood_until": int(time.time()) + FLOOD_SKIP_CYCLES * 3600,
+                        }
+                        print(f"DEBUG {key}: FLOOD chat (>= {FLOOD_THRESHOLD} msgs), "
+                              f"state moved to {new_id}, skipped for {FLOOD_SKIP_CYCLES}h")
                     else:
-                        print(f"DEBUG {key}: partial, state stays at {state[key]}")
+                        # partial из-за времени/ошибки, но не флуд — state не двигаем
+                        state[key] = {"id": cur_id, "flood_until": 0}
+                        print(f"DEBUG {key}: partial, state stays at {cur_id}")
             except Exception as e:
                 print(f"DEBUG {key}: error {repr(e)}")
             processed += 1
@@ -442,23 +487,4 @@ async def poll(client, target, dialogs):
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f)
         print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, "
-              f"matches={matches_total}, elapsed={time.monotonic() - started:.1f}s")
-
-async def main():
-    mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
-    client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
-    await client.connect()
-    if not await client.is_user_authorized():
-        sys.exit("SESSION_STRING invalid")
-    try:
-        target = await resolve_target(client, TARGET_RAW)
-        if mode == "poll":
-            dialogs = await client.get_dialogs()
-            await poll(client, target, dialogs)
-        else:
-            await listen(client, target)
-    finally:
-        await client.disconnect()
-
-if __name__ == "__main__":
-    asyncio.run(main())
+              f"matches={matches_total}, flood_skipped={flood_skipped}, "
