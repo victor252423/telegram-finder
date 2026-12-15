@@ -5,16 +5,17 @@ import random
 import re
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 
 from telethon import TelegramClient, events, utils
 from telethon.errors import (
+    AuthKeyUnregisteredError,
     ChatForwardsRestrictedError,
     FloodWaitError,
     PeerFloodError,
+    SessionRevokedError,
     SlowModeWaitError,
     UserDeactivatedError,
-    AuthKeyUnregisteredError,
-    SessionRevokedError,
 )
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel
@@ -30,19 +31,23 @@ MIN_MESSAGE_LEN = 2
 
 # ===== ЛИМИТЫ ЗАПУСКА =====
 MAX_DIALOGS_PER_RUN = 105
-TIME_BUDGET_SEC = 420               # 7 минут на работу
-MAX_NEW_PER_CHAT = 100              # размер одной пачки при пагинации
+TIME_BUDGET_SEC = 420
+MAX_NEW_PER_CHAT = 100
 NEW_CHAT_HISTORY_HOURS = 24
 NEW_CHAT_LIMIT = 20
-PER_CHAT_HARD_CAP = 2000            # максимум сообщений на один чат за запуск
+PER_CHAT_HARD_CAP = 2000
 
 # ===== АНТИ-ЛИМИТ TELEGRAM =====
-API_DELAY_MIN = 1.5                 # пауза между запросами к API (сек)
+API_DELAY_MIN = 1.5
 API_DELAY_MAX = 3.5
-FLOOD_EXTRA_SLEEP = 5               # +5 сек к FloodWait
-FLOOD_MAX_RETRIES = 5               # сколько раз ждать FloodWait на один запрос
-PEERFLOOD_SLEEP = 120               # пауза при PeerFloodError (сек)
-DELIVER_SLEEP = 1.0                 # пауза после успешной доставки
+FLOOD_EXTRA_SLEEP = 5
+FLOOD_MAX_RETRIES = 5
+PEERFLOOD_SLEEP = 120
+DELIVER_SLEEP = 1.0
+
+# ===== ЛОГИ =====
+LOG_SKIPS = False
+LOG_PREVIEW_LEN = 60
 
 KEYWORDS = [
     # Kraken
@@ -378,15 +383,14 @@ def msg_link(chat, msg_id: int) -> str:
 # ===== АНТИ-ЛИМИТ ХЕЛПЕРЫ =====
 
 async def polite_delay():
-    """Случайная пауза между запросами к API."""
     await asyncio.sleep(random.uniform(API_DELAY_MIN, API_DELAY_MAX))
 
 
+async def _collect_messages(client, entity, **kwargs):
+    return [m async for m in client.iter_messages(entity, **kwargs)]
+
+
 async def api_call(coro_func, *args, **kwargs):
-    """
-    Обёртка для вызовов Telegram API с обработкой FloodWait/SlowMode/PeerFlood.
-    Возвращает результат корутины или None при фатальной ошибке.
-    """
     for attempt in range(FLOOD_MAX_RETRIES):
         try:
             return await coro_func(*args, **kwargs)
@@ -410,7 +414,6 @@ async def api_call(coro_func, *args, **kwargs):
 
 
 async def deliver(client, target, msg):
-    """Доставка с защитой от FloodWait и PeerFlood."""
     for attempt in range(3):
         try:
             try:
@@ -492,6 +495,7 @@ async def poll(client, target, dialogs):
 
     started = time.monotonic()
     processed = 0
+    matches_total = 0
 
     try:
         for d in ordered:
@@ -508,7 +512,6 @@ async def poll(client, target, dialogs):
 
             try:
                 if key not in state:
-                    from datetime import datetime, timedelta, timezone
                     since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HISTORY_HOURS)
                     await polite_delay()
                     new = await api_call(
@@ -519,4 +522,43 @@ async def poll(client, target, dialogs):
                         print(f"DEBUG new chat {key}: api_call failed, skipping")
                         processed += 1
                         continue
-                    print(f"DEBUG new chat {key} ({d.name}): last24h
+                    if new:
+                        print(f"DEBUG new chat {key} ({d.name}): last24h={len(new)}")
+                    for m in reversed(new):
+                        if not m.out and matches(m.raw_text or "", d.name or ""):
+                            matches_total += 1
+                            print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW_LEN])}")
+                            await deliver(client, target, m)
+                    state[key] = max((m.id for m in new), default=0)
+                    processed += 1
+                    continue
+
+                collected = []
+                full = False
+                cursor = None
+                while True:
+                    if time.monotonic() - started > TIME_BUDGET_SEC:
+                        print(f"DEBUG {key}: time budget hit mid-chat, state NOT advanced")
+                        full = False
+                        break
+                    await polite_delay()
+                    batch = await api_call(
+                        _collect_messages,
+                        client, d.entity, min_id=state[key], limit=MAX_NEW_PER_CHAT,
+                        offset_id=cursor,
+                    )
+                    if batch is None:
+                        print(f"DEBUG {key}: api_call failed mid-pagination, state NOT advanced")
+                        full = False
+                        break
+                    if not batch:
+                        full = True
+                        break
+                    collected.extend(batch)
+                    batch_min = min(m.id for m in batch)
+                    if batch_min <= state[key] + 1:
+                        full = True
+                        break
+                    if len(collected) >= PER_CHAT_HARD_CAP:
+                        print(f"DEBUG {key}: hit PER_CHAT_HARD_CAP={PER_CHAT_HARD_CAP}, "
+                              f"state NOT advanced (continue next run)")
