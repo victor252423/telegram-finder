@@ -19,9 +19,9 @@ STATE_FILE = os.getenv("STATE_FILE", "state.json")
 MAX_MESSAGE_LEN = 110
 MIN_MESSAGE_LEN = 2
 
-# FIX: лимиты, чтобы не упереться в таймаут GitHub Actions
-MAX_DIALOGS_PER_RUN = 200      # ← теперь 200 чатов за запуск
-TIME_BUDGET_SEC = 420          # 7 минут на работу, остальное на connect/state
+# FIX: лимиты — 105 чатов за запуск, бот сам считает общее количество
+MAX_DIALOGS_PER_RUN = 105
+TIME_BUDGET_SEC = 420
 MAX_NEW_PER_CHAT = 100
 NEW_CHAT_HISTORY_HOURS = 24
 NEW_CHAT_LIMIT = 20
@@ -170,6 +170,20 @@ BLOCK_CHANNEL_TITLES = [
     "rutor", "bazaar", "arbitrage", "арбитраж", "обзор",
 ]
 
+# FIX: приоритетные названия чатов — обрабатываем ПЕРВЫМИ,
+# чтобы при >105 чатах доставка в целевые чаты не откладывалась.
+PRIORITY_TITLE_TOKENS = [
+    # города (расширяй по необходимости)
+    "москва", "новгород", "томск", "спб", "питер", "казань", "екатеринбург",
+    "новосибирск", "краснодар", "ростов", "самара", "уфа", "челябинск",
+    "воронеж", "пермь", "волгоград", "красноярск", "тюмень", "сочи",
+    "саратов", "тольятти", "ижевск", "барнаул", "ульяновск", "иркутск",
+    "хабаровск", "ярославль", "владивосток", "махачкала", "тюмень",
+    # целевые слова (в нижнем регистре; сравнение через norm_plain)
+    "секс", "вписка", "вписки", "vpiska", "vpiski", "чат", "chat",
+    "spb", "msk", "москва", "спб",
+]
+
 HOMOGLYPHS = str.maketrans({
     "a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х",
     "y": "у", "k": "к", "m": "м", "t": "т", "b": "в", "h": "н",
@@ -194,6 +208,7 @@ def norm_obf(s: str) -> str:
 NORM_KW = [norm_plain(k) for k in KEYWORDS]
 NORM_BLOCK = [norm_obf(k) for k in BLOCK_KEYWORDS]
 NORM_BLOCK_TITLES = [norm_plain(k) for k in BLOCK_CHANNEL_TITLES]
+NORM_PRIORITY = [norm_plain(k) for k in PRIORITY_TITLE_TOKENS]
 
 RE_BLOCK = [
     re.compile(r"жми\s+на\s+ссылку", re.I),
@@ -390,6 +405,13 @@ async def listen(client, target):
     await client.run_until_disconnected()
 
 
+def _is_priority(title_plain: str) -> bool:
+    """FIX: целевые чаты (города / секс / вписки / спб / чат) — в начало очереди."""
+    if not title_plain:
+        return False
+    return any(tok in title_plain for tok in NORM_PRIORITY)
+
+
 async def poll(client, target, dialogs):
     target_id = utils.get_peer_id(target)
     state = {}
@@ -400,23 +422,41 @@ async def poll(client, target, dialogs):
         except Exception:
             state = {}
 
-    print(f"DEBUG: total dialogs={len(dialogs)}, state keys={len(state)}, target_id={target_id}")
+    # FIX: бот сам считает диалоги — сколько групп/каналов всего,
+    # сколько целевых, сколько обработает за этот запуск.
+    eligible = []
+    for d in dialogs:
+        ent_id = d.entity.id
+        if not (d.is_group or d.is_channel) or ent_id == target_id:
+            continue
+        eligible.append(d)
+
+    total_eligible = len(eligible)
+    priority = [d for d in eligible if _is_priority(norm_plain(d.name or ""))]
+    normal = [d for d in eligible if not _is_priority(norm_plain(d.name or ""))]
+    # приоритетные — первыми
+    ordered = priority + normal
+
+    to_process = min(MAX_DIALOGS_PER_RUN, total_eligible)
+    print(f"DEBUG: total dialogs={len(dialogs)}, eligible={total_eligible}, "
+          f"priority={len(priority)}, will_process={to_process}, "
+          f"state keys={len(state)}, target_id={target_id}")
 
     started = time.monotonic()
     processed = 0
 
     try:
-        for d in dialogs:
+        for d in ordered:
             if processed >= MAX_DIALOGS_PER_RUN:
-                print(f"DEBUG: hit MAX_DIALOGS_PER_RUN={MAX_DIALOGS_PER_RUN}")
+                print(f"DEBUG: hit MAX_DIALOGS_PER_RUN={MAX_DIALOGS_PER_RUN}, "
+                      f"remaining={total_eligible - processed} will be handled next run")
                 break
             if time.monotonic() - started > TIME_BUDGET_SEC:
-                print(f"DEBUG: time budget exhausted after {processed} chats")
+                print(f"DEBUG: time budget exhausted after {processed} chats, "
+                      f"remaining={total_eligible - processed}")
                 break
 
             ent_id = d.entity.id
-            if not (d.is_group or d.is_channel) or ent_id == target_id:
-                continue
             key = str(ent_id)
 
             if key not in state:
@@ -453,6 +493,7 @@ async def poll(client, target, dialogs):
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f)
         print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, "
+              f"remaining={total_eligible - processed}, "
               f"elapsed={time.monotonic() - started:.1f}s")
 
 
