@@ -446,9 +446,7 @@ def _is_priority(title_plain: str) -> bool:
     if not title_plain:
         return False
     return any(tok in title_plain for tok in NORM_PRIORITY)
-
-
-async def poll(client, target, dialogs):
+    async def poll(client, target, dialogs):
     target_id = utils.get_peer_id(target)
     state = {}
     if os.path.exists(STATE_FILE):
@@ -550,3 +548,6 @@ async def poll(client, target, dialogs):
                 if collected:
                     collected.sort(key=lambda m: m.id)
                     for m in collected:
+                        if not m.out and matches(m.raw_text or "", d.name or ""):
+                            matches_total += 1
+                            print(f"MATCH {key} ({d.name}): {
