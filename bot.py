@@ -16,8 +16,8 @@ TARGET_RAW = os.getenv("TARGET", "me").strip()
 STATE_FILE = os.getenv("STATE_FILE", "state.json")
 
 # ===== ОГРАНИЧЕНИЕ ДЛИНЫ СООБЩЕНИЙ =====
-MAX_MESSAGE_LEN = 70   # максимум символов (включительно)
-MIN_MESSAGE_LEN = 3    # минимум символов (чтобы отсечь мусор)
+MAX_MESSAGE_LEN = 110  # максимум символов (включительно)
+MIN_MESSAGE_LEN = 2   # минимум символов (чтобы отсечь мусор)
 
 # Whitelist: Kraken, BS/Blacksprut, Mega, OMG — separate stores, links, mirrors, onion.
 KEYWORDS = [
