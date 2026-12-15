@@ -1,12 +1,21 @@
 import asyncio
 import json
 import os
+import random
 import re
 import sys
 import time
 
 from telethon import TelegramClient, events, utils
-from telethon.errors import ChatForwardsRestrictedError, FloodWaitError
+from telethon.errors import (
+    ChatForwardsRestrictedError,
+    FloodWaitError,
+    PeerFloodError,
+    SlowModeWaitError,
+    UserDeactivatedError,
+    AuthKeyUnregisteredError,
+    SessionRevokedError,
+)
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel
 
@@ -19,12 +28,21 @@ STATE_FILE = os.getenv("STATE_FILE", "state.json")
 MAX_MESSAGE_LEN = 110
 MIN_MESSAGE_LEN = 2
 
-# FIX: лимиты — 105 чатов за запуск, бот сам считает общее количество
+# ===== ЛИМИТЫ ЗАПУСКА =====
 MAX_DIALOGS_PER_RUN = 105
-TIME_BUDGET_SEC = 420
-MAX_NEW_PER_CHAT = 100
+TIME_BUDGET_SEC = 420               # 7 минут на работу
+MAX_NEW_PER_CHAT = 100              # размер одной пачки при пагинации
 NEW_CHAT_HISTORY_HOURS = 24
 NEW_CHAT_LIMIT = 20
+PER_CHAT_HARD_CAP = 2000            # максимум сообщений на один чат за запуск
+
+# ===== АНТИ-ЛИМИТ TELEGRAM =====
+API_DELAY_MIN = 1.5                 # пауза между запросами к API (сек)
+API_DELAY_MAX = 3.5
+FLOOD_EXTRA_SLEEP = 5               # +5 сек к FloodWait
+FLOOD_MAX_RETRIES = 5               # сколько раз ждать FloodWait на один запрос
+PEERFLOOD_SLEEP = 120               # пауза при PeerFloodError (сек)
+DELIVER_SLEEP = 1.0                 # пауза после успешной доставки
 
 KEYWORDS = [
     # Kraken
@@ -170,18 +188,14 @@ BLOCK_CHANNEL_TITLES = [
     "rutor", "bazaar", "arbitrage", "арбитраж", "обзор",
 ]
 
-# FIX: приоритетные названия чатов — обрабатываем ПЕРВЫМИ,
-# чтобы при >105 чатах доставка в целевые чаты не откладывалась.
 PRIORITY_TITLE_TOKENS = [
-    # города (расширяй по необходимости)
     "москва", "новгород", "томск", "спб", "питер", "казань", "екатеринбург",
     "новосибирск", "краснодар", "ростов", "самара", "уфа", "челябинск",
     "воронеж", "пермь", "волгоград", "красноярск", "тюмень", "сочи",
     "саратов", "тольятти", "ижевск", "барнаул", "ульяновск", "иркутск",
-    "хабаровск", "ярославль", "владивосток", "махачкала", "тюмень",
-    # целевые слова (в нижнем регистре; сравнение через norm_plain)
+    "хабаровск", "ярославль", "владивосток", "махачкала",
     "секс", "вписка", "вписки", "vpiska", "vpiski", "чат", "chat",
-    "spb", "msk", "москва", "спб",
+    "spb", "msk",
 ]
 
 HOMOGLYPHS = str.maketrans({
@@ -361,7 +375,42 @@ def msg_link(chat, msg_id: int) -> str:
     return ""
 
 
+# ===== АНТИ-ЛИМИТ ХЕЛПЕРЫ =====
+
+async def polite_delay():
+    """Случайная пауза между запросами к API."""
+    await asyncio.sleep(random.uniform(API_DELAY_MIN, API_DELAY_MAX))
+
+
+async def api_call(coro_func, *args, **kwargs):
+    """
+    Обёртка для вызовов Telegram API с обработкой FloodWait/SlowMode/PeerFlood.
+    Возвращает результат корутины или None при фатальной ошибке.
+    """
+    for attempt in range(FLOOD_MAX_RETRIES):
+        try:
+            return await coro_func(*args, **kwargs)
+        except (FloodWaitError, SlowModeWaitError) as e:
+            wait = getattr(e, "seconds", 30) + FLOOD_EXTRA_SLEEP
+            print(f"FloodWait/SlowMode {wait}s (attempt {attempt + 1}/{FLOOD_MAX_RETRIES})")
+            await asyncio.sleep(wait)
+            continue
+        except PeerFloodError:
+            print(f"PeerFloodError — sleeping {PEERFLOOD_SLEEP}s and aborting this chat")
+            await asyncio.sleep(PEERFLOOD_SLEEP)
+            return None
+        except (UserDeactivatedError, AuthKeyUnregisteredError, SessionRevokedError) as e:
+            print(f"FATAL session error: {repr(e)}")
+            raise
+        except Exception as e:
+            print(f"api_call error: {repr(e)}")
+            return None
+    print("api_call: exhausted FloodWait retries")
+    return None
+
+
 async def deliver(client, target, msg):
+    """Доставка с защитой от FloodWait и PeerFlood."""
     for attempt in range(3):
         try:
             try:
@@ -373,12 +422,17 @@ async def deliver(client, target, msg):
                 title = utils.get_display_name(chat)
                 text = f"📌 {title} — {who}\n\n{msg.text}\n\n{msg_link(chat, msg.id)}"
                 await client.send_message(target, text.strip())
+            await asyncio.sleep(DELIVER_SLEEP)
             return True
-        except FloodWaitError as e:
-            wait = e.seconds + 1
-            print(f"FloodWait {wait}s, sleeping...")
+        except (FloodWaitError, SlowModeWaitError) as e:
+            wait = getattr(e, "seconds", 30) + FLOOD_EXTRA_SLEEP
+            print(f"deliver FloodWait {wait}s")
             await asyncio.sleep(wait)
             continue
+        except PeerFloodError:
+            print(f"deliver PeerFloodError — sleeping {PEERFLOOD_SLEEP}s")
+            await asyncio.sleep(PEERFLOOD_SLEEP)
+            return False
         except Exception as e:
             print("deliver error:", repr(e))
             return False
@@ -406,7 +460,6 @@ async def listen(client, target):
 
 
 def _is_priority(title_plain: str) -> bool:
-    """FIX: целевые чаты (города / секс / вписки / спб / чат) — в начало очереди."""
     if not title_plain:
         return False
     return any(tok in title_plain for tok in NORM_PRIORITY)
@@ -422,19 +475,14 @@ async def poll(client, target, dialogs):
         except Exception:
             state = {}
 
-    # FIX: бот сам считает диалоги — сколько групп/каналов всего,
-    # сколько целевых, сколько обработает за этот запуск.
-    eligible = []
-    for d in dialogs:
-        ent_id = d.entity.id
-        if not (d.is_group or d.is_channel) or ent_id == target_id:
-            continue
-        eligible.append(d)
-
+    eligible = [
+        d for d in dialogs
+        if (d.is_group or d.is_channel) and d.entity.id != target_id
+    ]
     total_eligible = len(eligible)
+
     priority = [d for d in eligible if _is_priority(norm_plain(d.name or ""))]
     normal = [d for d in eligible if not _is_priority(norm_plain(d.name or ""))]
-    # приоритетные — первыми
     ordered = priority + normal
 
     to_process = min(MAX_DIALOGS_PER_RUN, total_eligible)
@@ -448,8 +496,7 @@ async def poll(client, target, dialogs):
     try:
         for d in ordered:
             if processed >= MAX_DIALOGS_PER_RUN:
-                print(f"DEBUG: hit MAX_DIALOGS_PER_RUN={MAX_DIALOGS_PER_RUN}, "
-                      f"remaining={total_eligible - processed} will be handled next run")
+                print(f"DEBUG: hit MAX_DIALOGS_PER_RUN, remaining={total_eligible - processed}")
                 break
             if time.monotonic() - started > TIME_BUDGET_SEC:
                 print(f"DEBUG: time budget exhausted after {processed} chats, "
@@ -459,60 +506,17 @@ async def poll(client, target, dialogs):
             ent_id = d.entity.id
             key = str(ent_id)
 
-            if key not in state:
-                from datetime import datetime, timedelta, timezone
-                since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HISTORY_HOURS)
-                new = [m async for m in client.iter_messages(
-                    d.entity, offset_date=since, limit=NEW_CHAT_LIMIT)]
-                print(f"DEBUG new chat {key} ({d.name}): last24h={len(new)}")
-                for m in reversed(new):
-                    if not m.out and matches(m.raw_text or "", d.name or ""):
-                        print(f"DEBUG MATCH (new chat) {key}: {repr((m.raw_text or '')[:60])}")
-                        await deliver(client, target, m)
-                        await asyncio.sleep(1)
-                state[key] = max((m.id for m in new), default=0)
-                processed += 1
-                continue
-
-            new = [m async for m in client.iter_messages(
-                d.entity, min_id=state[key], limit=MAX_NEW_PER_CHAT)]
-            if new:
-                print(f"DEBUG chat {key} ({d.name}): new msgs={len(new)} (after id {state[key]})")
-            for m in reversed(new):
-                if not m.out:
-                    if matches(m.raw_text or "", d.name or ""):
-                        print(f"DEBUG MATCH {key}: {repr((m.raw_text or '')[:60])}")
-                        await deliver(client, target, m)
-                        await asyncio.sleep(1)
-                    else:
-                        print(f"DEBUG SKIP {key}: {repr((m.raw_text or '')[:60])}")
-            if new:
-                state[key] = max(m.id for m in new)
-            processed += 1
-    finally:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f)
-        print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, "
-              f"remaining={total_eligible - processed}, "
-              f"elapsed={time.monotonic() - started:.1f}s")
-
-
-async def main():
-    mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
-    client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
-    await client.connect()
-    if not await client.is_user_authorized():
-        sys.exit("SESSION_STRING is invalid — recreate it")
-    try:
-        target = await resolve_target(client, TARGET_RAW)
-        if mode == "poll":
-            dialogs = await client.get_dialogs()
-            await poll(client, target, dialogs)
-        else:
-            await listen(client, target)
-    finally:
-        await client.disconnect()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+            try:
+                if key not in state:
+                    from datetime import datetime, timedelta, timezone
+                    since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HISTORY_HOURS)
+                    await polite_delay()
+                    new = await api_call(
+                        _collect_messages,
+                        client, d.entity, offset_date=since, limit=NEW_CHAT_LIMIT,
+                    )
+                    if new is None:
+                        print(f"DEBUG new chat {key}: api_call failed, skipping")
+                        processed += 1
+                        continue
+                    print(f"DEBUG new chat {key} ({d.name}): last24h
