@@ -270,13 +270,11 @@ def matches(text: str, chat_title: str = "") -> bool:
     if not t_plain:
         return False
 
-    # 1) Blacklist first
     if any(b in t_obf for b in NORM_BLOCK):
         return False
     if any(r.search(t_obf) for r in RE_BLOCK):
         return False
 
-    # 2) Whitelist
     for k in NORM_KW:
         if k in SHORT_TOKENS:
             if _whole_word_in(k, t_plain):
@@ -285,7 +283,6 @@ def matches(text: str, chat_title: str = "") -> bool:
             if k in t_plain:
                 return True
 
-    # 3) Known vpiska/sex channels — drop unless whitelist hit above
     if any(d in t_obf for d in BLOCK_DOMAINS):
         return False
 
@@ -297,26 +294,21 @@ def parse_target(raw: str):
 
 
 async def resolve_target(client, raw: str):
-    """Resolve TARGET robustly even with empty Telethon cache (GitHub Actions)."""
     if raw == "me":
         return await client.get_me()
-    # Try direct first (works for @username, t.me/..., numeric id if cached)
     try:
         return await client.get_entity(parse_target(raw))
     except ValueError:
         pass
-    # Warm up dialogs cache (works for numeric IDs and titles)
     await client.get_dialogs()
     if raw.startswith("@") or raw.startswith("https://t.me/") or raw.startswith("t.me/"):
         try:
             return await client.get_entity(parse_target(raw))
         except ValueError:
             pass
-    # Search by title among dialogs
     for d in await client.get_dialogs():
         if (d.name or "").strip() == raw:
             return d.entity
-    # Last attempt
     return await client.get_entity(parse_target(raw))
 
 
@@ -379,31 +371,45 @@ async def poll(client, target, dialogs):
         except Exception:
             state = {}
 
+    print(f"DEBUG: total dialogs={len(dialogs)}, state keys={len(state)}, target_id={target_id}")
+
     for d in dialogs:
-        if not d.is_group or d.id == target_id:
+        ent_id = d.entity.id
+        if not (d.is_group or d.is_channel) or ent_id == target_id:
             continue
-        key = str(d.id)
+        key = str(ent_id)
+
+        # Проверяем, есть ли чат в state
         if key not in state:
             from datetime import datetime, timedelta, timezone
             since = datetime.now(timezone.utc) - timedelta(hours=24)
             new = [m async for m in client.iter_messages(d.entity, offset_date=since, limit=50)]
+            print(f"DEBUG new chat {key} ({d.name}): last24h={len(new)}")
             for m in reversed(new):
                 if not m.out and matches(m.raw_text or "", d.name or ""):
+                    print(f"DEBUG MATCH (new chat) {key}: {repr((m.raw_text or '')[:60])}")
                     await deliver(client, target, m)
                     await asyncio.sleep(1)
             state[key] = d.message.id if d.message else 0
             continue
 
         new = [m async for m in client.iter_messages(d.entity, min_id=state[key], limit=300)]
+        if new:
+            print(f"DEBUG chat {key} ({d.name}): new msgs={len(new)} (after id {state[key]})")
         for m in reversed(new):
-            if not m.out and matches(m.raw_text or "", d.name or ""):
-                await deliver(client, target, m)
-                await asyncio.sleep(1)
+            if not m.out:
+                if matches(m.raw_text or "", d.name or ""):
+                    print(f"DEBUG MATCH {key}: {repr((m.raw_text or '')[:60])}")
+                    await deliver(client, target, m)
+                    await asyncio.sleep(1)
+                else:
+                    print(f"DEBUG SKIP {key}: {repr((m.raw_text or '')[:60])}")
         if new:
             state[key] = max(m.id for m in new)
 
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f)
+    print("DEBUG: state saved")
 
 
 async def main():
