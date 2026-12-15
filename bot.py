@@ -13,14 +13,14 @@ STATE_FILE = os.getenv("STATE_FILE", "state.json")
 
 MAX_LEN, MIN_LEN = 110, 2
 MAX_DIALOGS = 105
-TIME_BUDGET = 660            # 11 минут на запуск (публичный репо — минуты бесплатны)
+TIME_BUDGET = 900            # 11 минут на запуск (публичный репо — минуты бесплатны)
 MAX_NEW = 100                # размер одной пачки при пагинации
 NEW_CHAT_HOURS = 24
 NEW_CHAT_LIMIT = 20
-PER_CHAT_HARD_CAP = 6000    # ← максимум 4000 сообщений на один чат
-FLOOD_THRESHOLD = 6000       # ← порог флуда
+PER_CHAT_HARD_CAP = 12000    # ← максимум 4000 сообщений на один чат
+FLOOD_THRESHOLD = 12000      # ← порог флуда
 FLOOD_SKIP_CYCLES = 0        # ← 0 = не пропускать флудные чаты вообще
-API_DELAY = (1.5, 3.5)       # пауза между запросами к API (анти-лимит)
+API_DELAY = (1.0, 2.5)      # пауза между запросами к API (анти-лимит)
 FLOOD_EXTRA = 5
 FLOOD_RETRIES = 5
 PEERFLOOD_SLEEP = 120
