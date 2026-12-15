@@ -379,7 +379,7 @@ async def poll(client, target, dialogs):
         except Exception:
             state = {}
 
-        for d in dialogs:
+    for d in dialogs:
         if not d.is_group or d.id == target_id:
             continue
         key = str(d.id)
@@ -393,7 +393,7 @@ async def poll(client, target, dialogs):
                     await asyncio.sleep(1)
             state[key] = d.message.id if d.message else 0
             continue
-            
+
         new = [m async for m in client.iter_messages(d.entity, min_id=state[key], limit=300)]
         for m in reversed(new):
             if not m.out and matches(m.raw_text or "", d.name or ""):
