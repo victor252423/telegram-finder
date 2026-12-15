@@ -2,12 +2,18 @@ name: poll
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/20 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
+
+concurrency:
+  group: tg-poll
+  cancel-in-progress: false
 
 jobs:
   poll:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
 
@@ -40,6 +46,7 @@ jobs:
           if [ -f state.json ]; then
             git add state.json
             git diff --cached --quiet || git commit -m "Update state.json [skip ci]"
+            git pull --rebase origin main || true
             git push
           else
             echo "state.json not found, skipping commit"
