@@ -1,32 +1,46 @@
 name: poll
+
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: '*/15 * * * *'
   workflow_dispatch:
-
-concurrency:
-  group: poll
-  cancel-in-progress: false
 
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    permissions:
+      contents: write
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          python-version: "3.12"
-          cache: pip
-      - run: pip install -r requirements.txt
-      - uses: actions/cache@v4
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          path: state.json
-          key: state-${{ github.run_id }}
-          restore-keys: state-
-      - run: python bot.py poll
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run bot poll
         env:
           API_ID: ${{ secrets.API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
           SESSION_STRING: ${{ secrets.SESSION_STRING }}
           TARGET: ${{ secrets.TARGET }}
+        run: python bot.py poll
+
+      - name: Save state.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f state.json ]; then
+            git add state.json
+            git diff --cached --quiet || git commit -m "Update state.json [skip ci]"
+            git push
+          else
+            echo "state.json not found, skipping commit"
+          fi
