@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 
 from telethon import TelegramClient, events, utils
 from telethon.errors import ChatForwardsRestrictedError, FloodWaitError
@@ -15,11 +16,16 @@ SESSION = os.environ["SESSION_STRING"]
 TARGET_RAW = os.getenv("TARGET", "me").strip()
 STATE_FILE = os.getenv("STATE_FILE", "state.json")
 
-# ===== ОГРАНИЧЕНИЕ ДЛИНЫ СООБЩЕНИЙ =====
-MAX_MESSAGE_LEN = 110  # максимум символов (включительно)
-MIN_MESSAGE_LEN = 2   # минимум символов (чтобы отсечь мусор)
+MAX_MESSAGE_LEN = 110
+MIN_MESSAGE_LEN = 2
 
-# Whitelist: Kraken, BS/Blacksprut, Mega, OMG — separate stores, links, mirrors, onion.
+# FIX: лимиты, чтобы не упереться в таймаут GitHub Actions
+MAX_DIALOGS_PER_RUN = 200      # ← теперь 200 чатов за запуск
+TIME_BUDGET_SEC = 420          # 7 минут на работу, остальное на connect/state
+MAX_NEW_PER_CHAT = 100
+NEW_CHAT_HISTORY_HOURS = 24
+NEW_CHAT_LIMIT = 20
+
 KEYWORDS = [
     # Kraken
     "кракен", "kraken", "кракн", "krakn", "kraken link", "kraken darknet",
@@ -32,7 +38,7 @@ KEYWORDS = [
     "кракен сслыка", "кракен сылка", "дайте ссылку на кракен",
     "скиньте ссылку на кракен", "поделитесь ссылкой кракен",
 
-    # BS / Blacksprut (separate store)
+    # BS / Blacksprut
     "бс", "bs", "блекспрут", "блек спрут", "blacksprut", "blacksprut link",
     "blacksprut darknet", "blacksprut onion", "blacksprut зеркало",
     "бс ссылка", "ссылка на бс", "ссыль на бс", "бс даркнет",
@@ -44,7 +50,7 @@ KEYWORDS = [
     "ссылка на блекспрут", "ссыль на блекспрут", "блекспрут зеркало",
     "рабочая ссылка блекспрут", "как зайти на блекспрут",
 
-    # Mega (separate store)
+    # Mega
     "мега", "mega", "мега ссылка", "ссылка на мегу", "ссыль на мегу", "мега даркнет",
     "мега онион", "mega onion", "mega darknet", "mega link", "mega зеркало",
     "мега зеркало", "рабочая ссылка мега", "актуальная ссылка мега",
@@ -62,15 +68,13 @@ KEYWORDS = [
     "скинь омг", "дай омг", "ссыль омг", "омг ссыль",
     "дайте ссылку на омг", "скиньте ссылку на омг", "поделитесь ссылкой омг",
 
-    # Generic strict phrases
+    # Generic
     "дайте ссылку на", "скиньте ссылку на", "поделитесь ссылкой на",
     "ищу ссылку на", "нужна ссылка на", "ссылку на онион", "ссылка на онион",
     "onion ссылка", "даркнет ссылка", "darknet link", "тор браузер ссылка",
 ]
 
-# Blacklist: расширенный — чтобы отсекать рекламу "работы", дайджесты и шлак.
 BLOCK_KEYWORDS = [
-    # Заработок / вакансии / казино-скам
     "зарплат", "зарплата", "400.000", "400к", "500к", "300к", "час работы",
     "прикоснись к золоту", "midas", "bdsm", "без залога",
     "быстро переведут в онлайн", "переведут в онлайн", "работай без",
@@ -84,8 +88,6 @@ BLOCK_KEYWORDS = [
     "куратор", "топ-1", "топ 1", "обучение сотрудников",
     "иностранной аудиторией", "собственная база", "поток клиентов",
     "без опыта", "с опытом", "портфолио", "резюме",
-
-    # Дайджесты / новости / форумы / маркетплейсы
     "дайджест", "новостей", "новости", "хронос", "хроник",
     "арбитраж", "форум", "rutort", "rutor", "bazaar", "blacksprut",
     "onion-домен", "ddos", "502", "маркетплейс", "маркетплейса",
@@ -94,8 +96,6 @@ BLOCK_KEYWORDS = [
     "где найти магазин", "где найти шоп", "ссылка магазин", "ссыль магазин",
     "конкурс", "розыгрыш", "100 реакций", "реакций", "секретный приз",
     "секретным призом", "этот пост", "наберёт", "наберет",
-
-    # Секс / интим / вписки
     "индивидуалк", "индивидуалка", "эскорт", "escort", "интим услуг", "интим-услуг",
     "интимк", "свои интимк", "продаю интим", "продам интим",
     "набор девуш", "набор девушек", "набор моделей", "работа для девуш",
@@ -117,8 +117,6 @@ BLOCK_KEYWORDS = [
     "индивидуальный подход", "внимательное отношение",
     "уютная атмосфера", "некоторые вечера стоит провести",
     "сменить обстановку", "уделить время себе",
-
-    # Реклама / рассылки / боты
     "реклама в телеграм", "рекламу в telegram", "рассылку в telegram",
     "рассылка в телеграм", "эффективную рекламу", "качественную рассылку",
     "персональный план продвижения", "стоимость рекламы", "продвижение в telegram",
@@ -131,8 +129,6 @@ BLOCK_KEYWORDS = [
     "ссылка в шапке профиля", "ссылку в профиле", "ссылку в шапке",
     "я знаю что ты хочешь увидеть", "самое интересное оставила",
     "много интересного", "там много интересного", "жми на ссылку",
-
-    # Aura / LOLA / Miron Bit и прочее
     "aura agency", "аура агентство",
     "расширяем команду", "приглашаем новых девушек",
     "приглашает девушек на работу", "хочешь попробовать новый формат",
@@ -165,13 +161,10 @@ BLOCK_KEYWORDS = [
     "конфиденциальный формат", "гибкий график",
     "регулярные новые обращения", "рассматриваем девушек от 18 лет",
     "обязанности, условия и порядок выплат", "lola",
-
-    # Спам-боты
     "заебали боты", "заебали боты?", "набор девушек 18+", "строго 18+",
     "внимание! набор",
 ]
 
-# Каналы, которые точно не хотим (по названию)
 BLOCK_CHANNEL_TITLES = [
     "хронос", "дайджест", "новости", "lastmod", "blog", "блог",
     "rutor", "bazaar", "arbitrage", "арбитраж", "обзор",
@@ -294,23 +287,19 @@ def matches(text: str, chat_title: str = "") -> bool:
     if not text_plain:
         return False
 
-    # ===== ЖЁСТКИЙ ЛИМИТ ПО ДЛИНЕ =====
     if len(text_plain) > MAX_MESSAGE_LEN:
         return False
     if len(text_plain) < MIN_MESSAGE_LEN:
         return False
 
-    # 1) Проверка названия канала/чата — если это дайджест/новости/форум, скипаем
     if any(t in title_plain for t in NORM_BLOCK_TITLES):
         return False
 
-    # 2) Чёрный список по тексту (ДО вайтлиста)
     if any(b in text_obf for b in NORM_BLOCK):
         return False
     if any(r.search(text_obf) for r in RE_BLOCK):
         return False
 
-    # 3) Вайтлист по тексту
     for k in NORM_KW:
         if k in SHORT_TOKENS:
             if _whole_word_in(k, text_plain):
@@ -319,7 +308,6 @@ def matches(text: str, chat_title: str = "") -> bool:
             if k in text_plain:
                 return True
 
-    # 4) Домены-вписки
     if any(d in text_obf for d in BLOCK_DOMAINS):
         return False
 
@@ -359,7 +347,7 @@ def msg_link(chat, msg_id: int) -> str:
 
 
 async def deliver(client, target, msg):
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             try:
                 await client.forward_messages(target, msg)
@@ -370,12 +358,16 @@ async def deliver(client, target, msg):
                 title = utils.get_display_name(chat)
                 text = f"📌 {title} — {who}\n\n{msg.text}\n\n{msg_link(chat, msg.id)}"
                 await client.send_message(target, text.strip())
-            return
+            return True
         except FloodWaitError as e:
-            await asyncio.sleep(e.seconds + 1)
+            wait = e.seconds + 1
+            print(f"FloodWait {wait}s, sleeping...")
+            await asyncio.sleep(wait)
+            continue
         except Exception as e:
             print("deliver error:", repr(e))
-            return
+            return False
+    return False
 
 
 async def listen(client, target):
@@ -410,42 +402,58 @@ async def poll(client, target, dialogs):
 
     print(f"DEBUG: total dialogs={len(dialogs)}, state keys={len(state)}, target_id={target_id}")
 
-    for d in dialogs:
-        ent_id = d.entity.id
-        if not (d.is_group or d.is_channel) or ent_id == target_id:
-            continue
-        key = str(ent_id)
+    started = time.monotonic()
+    processed = 0
 
-        if key not in state:
-            from datetime import datetime, timedelta, timezone
-            since = datetime.now(timezone.utc) - timedelta(hours=24)
-            new = [m async for m in client.iter_messages(d.entity, offset_date=since, limit=50)]
-            print(f"DEBUG new chat {key} ({d.name}): last24h={len(new)}")
+    try:
+        for d in dialogs:
+            if processed >= MAX_DIALOGS_PER_RUN:
+                print(f"DEBUG: hit MAX_DIALOGS_PER_RUN={MAX_DIALOGS_PER_RUN}")
+                break
+            if time.monotonic() - started > TIME_BUDGET_SEC:
+                print(f"DEBUG: time budget exhausted after {processed} chats")
+                break
+
+            ent_id = d.entity.id
+            if not (d.is_group or d.is_channel) or ent_id == target_id:
+                continue
+            key = str(ent_id)
+
+            if key not in state:
+                from datetime import datetime, timedelta, timezone
+                since = datetime.now(timezone.utc) - timedelta(hours=NEW_CHAT_HISTORY_HOURS)
+                new = [m async for m in client.iter_messages(
+                    d.entity, offset_date=since, limit=NEW_CHAT_LIMIT)]
+                print(f"DEBUG new chat {key} ({d.name}): last24h={len(new)}")
+                for m in reversed(new):
+                    if not m.out and matches(m.raw_text or "", d.name or ""):
+                        print(f"DEBUG MATCH (new chat) {key}: {repr((m.raw_text or '')[:60])}")
+                        await deliver(client, target, m)
+                        await asyncio.sleep(1)
+                state[key] = max((m.id for m in new), default=0)
+                processed += 1
+                continue
+
+            new = [m async for m in client.iter_messages(
+                d.entity, min_id=state[key], limit=MAX_NEW_PER_CHAT)]
+            if new:
+                print(f"DEBUG chat {key} ({d.name}): new msgs={len(new)} (after id {state[key]})")
             for m in reversed(new):
-                if not m.out and matches(m.raw_text or "", d.name or ""):
-                    print(f"DEBUG MATCH (new chat) {key}: {repr((m.raw_text or '')[:60])}")
-                    await deliver(client, target, m)
-                    await asyncio.sleep(1)
-            state[key] = d.message.id if d.message else 0
-            continue
-
-        new = [m async for m in client.iter_messages(d.entity, min_id=state[key], limit=300)]
-        if new:
-            print(f"DEBUG chat {key} ({d.name}): new msgs={len(new)} (after id {state[key]})")
-        for m in reversed(new):
-            if not m.out:
-                if matches(m.raw_text or "", d.name or ""):
-                    print(f"DEBUG MATCH {key}: {repr((m.raw_text or '')[:60])}")
-                    await deliver(client, target, m)
-                    await asyncio.sleep(1)
-                else:
-                    print(f"DEBUG SKIP {key}: {repr((m.raw_text or '')[:60])}")
-        if new:
-            state[key] = max(m.id for m in new)
-
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(state, f)
-    print("DEBUG: state saved")
+                if not m.out:
+                    if matches(m.raw_text or "", d.name or ""):
+                        print(f"DEBUG MATCH {key}: {repr((m.raw_text or '')[:60])}")
+                        await deliver(client, target, m)
+                        await asyncio.sleep(1)
+                    else:
+                        print(f"DEBUG SKIP {key}: {repr((m.raw_text or '')[:60])}")
+            if new:
+                state[key] = max(m.id for m in new)
+            processed += 1
+    finally:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        print(f"DEBUG: state saved ({len(state)} chats), processed={processed}, "
+              f"elapsed={time.monotonic() - started:.1f}s")
 
 
 async def main():
