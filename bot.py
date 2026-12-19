@@ -229,7 +229,7 @@ PRIORITY = ["москва", "новгород", "томск", "спб", "пит�
 HOMO = str.maketrans({"a":"а","e":"е","o":"о","p":"р","c":"с","x":"х","y":"у",
                       "k":"к","m":"м","t":"т","b":"в","h":"н","r":"г","u":"и","n":"п"})
 
-SHORT = {"бс","bs","мега","mega","омг","omg","кракен","kraken","кракн","krakn"}
+SHORT = {"бс","bs","мега","mega","омг","omg","кракен","kraken","кракн","krakn","зм","zm","крк","кркн","крак","krak","krkn","zm"}
 BLOCK_DOMAINS = ("piteraq","vplska","vpiska")
 
 def norm_plain(s):
