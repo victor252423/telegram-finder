@@ -11,16 +11,20 @@ SESSION = os.environ["SESSION_STRING"]
 TARGET_RAW = os.getenv("TARGET", "me").strip()
 STATE_FILE = os.getenv("STATE_FILE", "state.json")
 
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+NOTIFY_CHAT_RAW = os.getenv("NOTIFY_CHAT", "").strip()
+NOTIFY_CHAT = int(NOTIFY_CHAT_RAW) if NOTIFY_CHAT_RAW.lstrip("-").isdigit() else None
+
 MAX_LEN, MIN_LEN = 110, 2
 MAX_DIALOGS = 105
-TIME_BUDGET = 900            # 11 минут на запуск (публичный репо — минуты бесплатны)
-MAX_NEW = 100                # размер одной пачки при пагинации
+TIME_BUDGET = 900
+MAX_NEW = 100
 NEW_CHAT_HOURS = 24
 NEW_CHAT_LIMIT = 20
-PER_CHAT_HARD_CAP = 12000    # ← максимум 4000 сообщений на один чат
-FLOOD_THRESHOLD = 12000      # ← порог флуда
-FLOOD_SKIP_CYCLES = 0        # ← 0 = не пропускать флудные чаты вообще
-API_DELAY = (1.0, 2.5)      # пауза между запросами к API (анти-лимит)
+PER_CHAT_HARD_CAP = 12000
+FLOOD_THRESHOLD = 12000
+FLOOD_SKIP_CYCLES = 0
+API_DELAY = (1.0, 2.5)
 FLOOD_EXTRA = 5
 FLOOD_RETRIES = 5
 PEERFLOOD_SLEEP = 120
@@ -292,8 +296,25 @@ async def api_call(fn, *a, **kw):
             print(f"api_call error: {repr(e)}")
             return None
     return None
+    async def notify_bot(bot, chat_title, who, text, link):
+    if not bot or not NOTIFY_CHAT:
+        return
+    try:
+        body = f"🔔 <b>{chat_title}</b>"
+        if who:
+            body += f" — {who}"
+        snippet = (text or "").strip()
+        if len(snippet) > 500:
+            snippet = snippet[:500] + "…"
+        if snippet:
+            body += f"\n\n{snippet}"
+        if link:
+            body += f"\n\n{link}"
+        await bot.send_message(NOTIFY_CHAT, body, parse_mode="html", link_preview=False)
+    except Exception as e:
+        print("notify_bot error:", repr(e))
 
-async def deliver(client, target, msg):
+async def deliver(client, target, msg, bot=None):
     for _ in range(3):
         try:
             try:
@@ -305,6 +326,20 @@ async def deliver(client, target, msg):
                 title = utils.get_display_name(chat)
                 text = f"📌 {title} — {who}\n\n{msg.text}\n\n{msg_link(chat, msg.id)}"
                 await client.send_message(target, text.strip())
+
+            try:
+                chat = await msg.get_chat()
+                sender = await msg.get_sender()
+                await notify_bot(
+                    bot,
+                    utils.get_display_name(chat) or "",
+                    utils.get_display_name(sender) if sender else "",
+                    msg.raw_text or "",
+                    msg_link(chat, msg.id),
+                )
+            except Exception as e:
+                print("notify wrapper error:", repr(e))
+
             await asyncio.sleep(DELIVER_SLEEP)
             return True
         except (FloodWaitError, SlowModeWaitError) as e:
@@ -320,7 +355,7 @@ async def deliver(client, target, msg):
             return False
     return False
 
-async def listen(client, target):
+async def listen(client, target, bot=None):
     tid = utils.get_peer_id(target)
     @client.on(events.NewMessage(incoming=True))
     async def handler(event):
@@ -332,14 +367,14 @@ async def listen(client, target):
         except Exception:
             pass
         if matches(event.raw_text or "", title):
-            await deliver(client, target, event.message)
+            await deliver(client, target, event.message, bot=bot)
     print("Listening. KW:", len(KEYWORDS), "BLOCK:", len(BLOCK_KEYWORDS))
     await client.run_until_disconnected()
 
 def is_priority(title_plain):
     return bool(title_plain) and any(t in title_plain for t in NPRIO)
 
-async def poll(client, target, dialogs):
+async def poll(client, target, dialogs, bot=None):
     tid = utils.get_peer_id(target)
     state = {}
     if os.path.exists(STATE_FILE):
@@ -409,7 +444,7 @@ async def poll(client, target, dialogs):
                         if not m.out and matches(m.raw_text or "", d.name or ""):
                             matches_total += 1
                             print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
-                            await deliver(client, target, m)
+                            await deliver(client, target, m, bot=bot)
                     ids = [m.id for m in new if isinstance(m.id, int)]
                     state[key] = {"id": max(ids) if ids else 0, "flood_until": 0}
                     processed += 1
@@ -454,7 +489,7 @@ async def poll(client, target, dialogs):
                         if not m.out and matches(m.raw_text or "", d.name or ""):
                             matches_total += 1
                             print(f"MATCH {key} ({d.name}): {repr((m.raw_text or '')[:LOG_PREVIEW])}")
-                            await deliver(client, target, m)
+                            await deliver(client, target, m, bot=bot)
 
                     ids_all = [m.id for m in collected if isinstance(m.id, int)]
                     if full:
@@ -480,15 +515,8 @@ async def main():
     await client.connect()
     if not await client.is_user_authorized():
         sys.exit("SESSION_STRING invalid")
-    try:
-        target = await resolve_target(client, TARGET_RAW)
-        if mode == "poll":
-            dialogs = await client.get_dialogs()
-            await poll(client, target, dialogs)
-        else:
-            await listen(client, target)
-    finally:
-        await client.disconnect()
 
-if __name__ == "__main__":
-    asyncio.run(main())
+    bot = None
+    if BOT_TOKEN and NOTIFY_CHAT:
+        try:
+            bot = TelegramClient("notify_bot_session", API
