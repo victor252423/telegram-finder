@@ -15,7 +15,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 NOTIFY_CHAT_RAW = os.getenv("NOTIFY_CHAT", "").strip()
 NOTIFY_CHAT = int(NOTIFY_CHAT_RAW) if NOTIFY_CHAT_RAW.lstrip("-").isdigit() else None
 
-MAX_LEN, MIN_LEN = 110, 2
+MAX_LEN, MIN_LEN = 220, 2
 MAX_DIALOGS = 105
 TIME_BUDGET = 900
 MAX_NEW = 100
