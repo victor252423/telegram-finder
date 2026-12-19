@@ -352,7 +352,7 @@ async def deliver(client, target, msg, bot=None):
             return False
     return False
     async def listen(client, target, bot=None):
-    tid = utils.get_peer_id(target)
+        tid = utils.get_peer_id(target)
     @client.on(events.NewMessage(incoming=True))
     async def handler(event):
         if not event.is_group or event.chat_id == tid:
