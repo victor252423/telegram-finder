@@ -30,7 +30,6 @@ FLOOD_RETRIES = 5
 PEERFLOOD_SLEEP = 120
 DELIVER_SLEEP = 1.0
 LOG_PREVIEW = 60
-
 KEYWORDS = [
     "кракен", "kraken", "кракн", "krakn", "kraken link", "kraken darknet",
     "kraken onion", "kraken зеркало", "ссылка на кракен", "ссыль на кракен",
@@ -69,7 +68,6 @@ KEYWORDS = [
     "ищу ссылку на", "нужна ссылка на", "ссылку на онион", "ссылка на онион",
     "onion ссылка", "даркнет ссылка", "darknet link", "тор браузер ссылка",
 ]
-
 BLOCK_KEYWORDS = [
     "зарплат", "зимний товар", "отзыв", "зимний", "товар", "скидка", "скидки", "400.000", "400к", "500к", "300к", "час работы",
     "прикоснись к золоту", "midas", "bdsm", "без залога",
@@ -159,7 +157,6 @@ BLOCK_KEYWORDS = [
     "заебали боты", "заебали боты?", "набор девушек 18+", "строго 18+",
     "внимание! набор",
 ]
-
 BLOCK_TITLES = ["хронос", "дайджест", "новости", "lastmod", "blog", "блог",
                 "rutor", "bazaar", "arbitrage", "арбитраж", "обзор"]
 
@@ -222,7 +219,6 @@ RE_BLOCK = [re.compile(p, re.I) for p in [
     r"дайджест\s+новостей", r"#RuTOR|#Bazaar|#BlackSprut",
     r"за\s+\d+\s*час\w*\s+работы",
 ]]
-
 def whole_word(token, text):
     return re.search(rf"(?<![\wа-яё]){re.escape(token)}(?![\wа-яё])", text, re.I) is not None
 
@@ -296,7 +292,8 @@ async def api_call(fn, *a, **kw):
             print(f"api_call error: {repr(e)}")
             return None
     return None
-    async def notify_bot(bot, chat_title, who, text, link):
+
+async def notify_bot(bot, chat_title, who, text, link):
     if not bot or not NOTIFY_CHAT:
         return
     try:
@@ -354,8 +351,7 @@ async def deliver(client, target, msg, bot=None):
             print("deliver error:", repr(e))
             return False
     return False
-
-async def listen(client, target, bot=None):
+    async def listen(client, target, bot=None):
     tid = utils.get_peer_id(target)
     @client.on(events.NewMessage(incoming=True))
     async def handler(event):
@@ -519,4 +515,25 @@ async def main():
     bot = None
     if BOT_TOKEN and NOTIFY_CHAT:
         try:
-            bot = TelegramClient("notify_bot_session", API
+            bot = TelegramClient("notify_bot_session", API_ID, API_HASH)
+            await bot.start(bot_token=BOT_TOKEN)
+            me = await bot.get_me()
+            print(f"Notify bot ready: @{me.username} -> chat {NOTIFY_CHAT}")
+        except Exception as e:
+            print("bot init failed, continuing without notifications:", repr(e))
+            bot = None
+
+    try:
+        target = await resolve_target(client, TARGET_RAW)
+        if mode == "poll":
+            dialogs = await client.get_dialogs()
+            await poll(client, target, dialogs, bot=bot)
+        else:
+            await listen(client, target, bot=bot)
+    finally:
+        if bot:
+            await bot.disconnect()
+        await client.disconnect()
+
+if __name__ == "__main__":
+    asyncio.run(main())
